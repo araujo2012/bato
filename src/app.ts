@@ -1,0 +1,62 @@
+import { mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { Engine, type EngineOptions } from "./core/engine.ts";
+import { recoverAfterRestart } from "./core/monitor.ts";
+import type { AgentRuntime } from "./core/ports.ts";
+import type { Core, Session } from "./core/types.ts";
+import { buildContext, changesSince } from "./docs/context.ts";
+import { DocStore } from "./docs/store.ts";
+import { BatoMcp } from "./mcp/server.ts";
+import { issueToken } from "./mcp/tokens.ts";
+import { Db } from "./storage/db.ts";
+
+export interface AppOptions extends Omit<EngineOptions, "prepare"> {
+  dataDir: string;
+  promptsDir: string;
+  runtimes: Record<string, AgentRuntime>;
+  now?: () => number;
+  contextBudget?: number;
+}
+
+/** Everything Bato does, without a window. The interface and the tests use this same class. */
+export class BatoApp {
+  readonly core: Core;
+  readonly store: DocStore;
+  readonly engine: Engine;
+  readonly mcp: BatoMcp;
+  readonly dataDir: string;
+  readonly #options: AppOptions;
+  #timer: NodeJS.Timeout | undefined;
+
+  constructor(options: AppOptions) {
+    this.#options = options;
+    this.dataDir = resolve(options.dataDir);
+    mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+    this.core = { db: new Db(join(this.dataDir, "bato.db")), now: options.now ?? Date.now };
+    this.store = new DocStore(this.core, this.dataDir);
+    this.engine = new Engine(this.core, options.runtimes, { ...options, prepare: (s, m) => this.#prepare(s, m) });
+    this.mcp = new BatoMcp({ core: this.core, engine: this.engine, store: this.store }, options.onError);
+  }
+
+  async start(tickMs = 5000): Promise<void> {
+    await this.mcp.listen();
+    recoverAfterRestart(this.core);
+    this.engine.pump();
+    this.#timer = setInterval(() => void this.engine.tick().catch((e: unknown) => this.#options.onError?.(e)), tickMs);
+  }
+
+  async close(): Promise<void> {
+    clearInterval(this.#timer);
+    this.engine.dispose();
+    await this.mcp.close();
+    this.core.db.close();
+  }
+
+  /** The first turn gets the whole context. The following ones get only what changed. */
+  #prepare(s: Session, message: string) {
+    const prompt = s.cli_session_id
+      ? [message, changesSince(this.core, this.store, s.id)].filter(Boolean).join("\n\n")
+      : `${buildContext(this.core, this.store, s.id, { promptsDir: this.#options.promptsDir, ...(this.#options.contextBudget ? { budget: this.#options.contextBudget } : {}) }).text}\n\n## Agora\n${message}`;
+    return { prompt, mcp: { url: this.mcp.url, token: issueToken(this.core, s.id) } };
+  }
+}

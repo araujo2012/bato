@@ -14,19 +14,19 @@ export type Activity =
   | "idle" | "stalled" | "limit_reached" | "auth_expired" | "crashed" | "finished";
 export type OrchestratorEventKind =
   | "task_eligible" | "task_done" | "task_blocked" | "task_cancelled"
-  | "session_stalled" | "session_crashed" | "session_idle" | "wait_cycle" | "user_request";
+  | "scope_too_big" | "session_stalled" | "session_crashed" | "session_idle" | "wait_cycle" | "user_request";
 
 export interface Project {
   id: string; name: string; path: string; priority: Priority; max_parallel: number; default_route: Route;
   stalled_after_ms: number; command_timeout_ms: number; max_depth: number; max_handoffs: number;
-  max_recoveries: number; can_switch_agent: number; served_at: number;
+  max_recoveries: number; can_switch_agent: number; served_at: number; stack: string; validation_commands: string;
 }
 export interface Account {
   id: string; name: string; cli: string; dir: string; status: "ok" | "limit_reached" | "auth_expired"; max_sessions: number;
 }
 export interface Agent {
   id: string; name: string; role: string; account_id: string; model: string | null; instructions: string;
-  permissions: string; callable_roles: string | null;
+  permissions: string; callable_roles: string | null; reads: string | null;
 }
 export interface Task {
   id: string; seq: number; project_id: string; parent_id: string | null; title: string; priority: number;

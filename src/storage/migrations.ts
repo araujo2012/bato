@@ -192,4 +192,70 @@ CREATE TABLE human_request (
   answered_at INTEGER
 ) STRICT;
 `,
+  `
+ALTER TABLE project ADD COLUMN stack TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE project ADD COLUMN validation_commands TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE session ADD COLUMN token_hash TEXT;
+ALTER TABLE agent ADD COLUMN reads TEXT;
+CREATE UNIQUE INDEX session_token ON session(token_hash) WHERE token_hash IS NOT NULL;
+
+CREATE TABLE doc_index (
+  layer TEXT NOT NULL CHECK (layer IN ('global','project')),
+  project_id TEXT NOT NULL DEFAULT '',
+  id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  path TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT '[]',
+  stack TEXT NOT NULL DEFAULT '[]',
+  audience TEXT,
+  status TEXT NOT NULL CHECK (status IN ('active','suspect','replaced')),
+  verified_commit TEXT,
+  overrides TEXT,
+  revision INTEGER NOT NULL DEFAULT 1,
+  uses INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id, id),
+  CHECK ((layer = 'global') = (project_id = ''))
+) STRICT;
+
+CREATE TABLE doc_revision (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  content TEXT,
+  author TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX revision_by_doc ON doc_revision(project_id, doc_id);
+
+CREATE TABLE doc_access (
+  session_id TEXT NOT NULL REFERENCES session(id),
+  project_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('required','opened')),
+  at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX access_by_session ON doc_access(session_id);
+
+CREATE TABLE doc_proposal (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT REFERENCES task(id),
+  agent_id TEXT NOT NULL REFERENCES agent(id),
+  type TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  content TEXT NOT NULL,
+  evidence TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  from_user INTEGER NOT NULL DEFAULT 0,
+  decision TEXT,
+  reason TEXT,
+  at INTEGER NOT NULL,
+  decided_at INTEGER
+) STRICT;
+`,
 ];
