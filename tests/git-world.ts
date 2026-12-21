@@ -44,6 +44,9 @@ export class FakeHost implements Host {
   }
 }
 
+/** Starting git takes several times longer on Windows. */
+const SLOW = process.platform === "win32" ? 4 : 1;
+
 const CHECK = `import { existsSync, readFileSync } from "node:fs";
 if (existsSync("src/a.txt") && readFileSync("src/a.txt", "utf8").includes("broken")) { console.log("a.txt is broken"); process.exit(1); }
 console.log("all good");
@@ -90,7 +93,7 @@ export async function gitWorld(o: { roles?: string[]; files?: Record<string, str
     t: (id: string): Task => getTask(app.core, "p", id),
     s: (id: string) => getSession(app.core, id),
     holder: (id: string) => w.t(id).holder_session!,
-    until: async (what: () => unknown, ms = 8000) => {
+    until: async (what: () => unknown, ms = 8000 * SLOW) => {
       const end = Date.now() + ms;
       while (!what()) {
         if (Date.now() > end) throw new Error(`Timed out. ${JSON.stringify({ errors: errors.map(String), tasks: app.core.db.all("SELECT id, state, phase, gate FROM task"), requests: app.core.db.all("SELECT question FROM human_request") })}`);
@@ -142,7 +145,7 @@ export async function gitWorld(o: { roles?: string[]; files?: Record<string, str
 }
 /** A test with a world of its own, so that the tests of a file run at the same time. */
 export const gitTest = (name: string, run: (w: GitWorld) => Promise<void>, options: Parameters<typeof gitWorld>[0] = {}): void =>
-  test.concurrent(name, { timeout: 40_000 }, async ({ expect }) => {
+  test.concurrent(name, { timeout: 40_000 * SLOW }, async ({ expect }) => {
     const w = await gitWorld(options);
     try {
       await run(w);

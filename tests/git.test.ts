@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { answerHuman } from "../src/core/baton.ts";
@@ -238,6 +238,7 @@ gitTest("an agent cannot redirect the git of the app, nor run code with it", asy
   const mark = join(w.dir, "ran");
   writeFileSync(join(trap, "config"), `[core]\n\tfsmonitor = "touch '${mark}'"\n\trepositoryformatversion = 0\n`);
   w.commit(id, { "src/a.txt": "two\n" });
+  rmSync(join(w.cwd(id), ".git")); // hidden on Windows, where a hidden file cannot be overwritten
   writeFileSync(join(w.cwd(id), ".git"), `gitdir: ${trap}\n`);
   await w.pass(id, "prover");
   await w.working(id, "prover");
