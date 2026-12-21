@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import type { BatoApp } from "./app.ts";
+import { normalizePattern } from "./core/paths.ts";
 import { answerHuman } from "./core/baton.ts";
 import { CoreError } from "./core/errors.ts";
 import { addAccount, addAgent, addProject, confirmTask, createTask, getAccount, getProject, getSession, getTask } from "./core/projects.ts";
@@ -12,6 +13,7 @@ import { type Contract, type DocType, slug } from "./docs/format.ts";
 import { type Decision, pendingProposals, resolveProposal } from "./docs/proposals.ts";
 import { GLOBAL } from "./docs/store.ts";
 import type { LiveLog } from "./live.ts";
+import { parseCommand } from "./platform/commands.ts";
 import { locate } from "./platform/processes.ts";
 
 const run = promisify(execFile);
@@ -62,10 +64,13 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
       db.run("UPDATE project SET remote = ?, main_branch = ? WHERE id = ?", remote || null, main, id);
       return id;
     },
-    updateProject(id: string, p: { priority: Priority; maxParallel: number; validationCommands: string[]; stack: string[] }) {
+    updateProject(id: string, p: { priority: Priority; maxParallel: number; validationCommands: string[]; stack: string[]; prepareCommand: string; testPatterns: string[]; sandboxCommands: boolean }) {
       getProject(core, id);
-      db.run("UPDATE project SET priority = ?, max_parallel = ?, validation_commands = ?, stack = ? WHERE id = ?",
-        p.priority, p.maxParallel, JSON.stringify(p.validationCommands), JSON.stringify(p.stack.map((s) => s.toLowerCase())), id);
+      for (const command of [...p.validationCommands, ...(p.prepareCommand.trim() ? [p.prepareCommand] : [])]) parseCommand(command);
+      const patterns = p.testPatterns.map(normalizePattern);
+      db.run("UPDATE project SET priority = ?, max_parallel = ?, validation_commands = ?, stack = ?, prepare_command = ?, test_patterns = ?, sandbox_commands = ? WHERE id = ?",
+        p.priority, p.maxParallel, JSON.stringify(p.validationCommands), JSON.stringify(p.stack.map((s) => s.toLowerCase())),
+        p.prepareCommand.trim(), JSON.stringify(patterns), p.sandboxCommands ? 1 : 0, id);
       engine.pump();
     },
 
@@ -149,9 +154,12 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
            LEFT JOIN session fs ON fs.id = e.from_session LEFT JOIN agent f ON f.id = fs.agent_id
            LEFT JOIN session ts ON ts.id = e.to_session LEFT JOIN agent r ON r.id = ts.agent_id WHERE e.task_id = ? ORDER BY e.id DESC`, taskId),
         proofs: db.all<{ id: number; commit_sha: string; approved: number; evidence: string; at: number }>("SELECT * FROM proof WHERE task_id = ? ORDER BY id DESC", taskId),
+        validation: db.get<{ commit_sha: string; ok: number; output: string; at: number }>("SELECT * FROM validation_run WHERE task_id = ? ORDER BY id DESC LIMIT 1", taskId),
         requests: db.all<HumanRequest>("SELECT * FROM human_request WHERE task_id = ? AND answered_at IS NULL", taskId),
       };
     },
+    /** What the task changed, up to the last delivery. */
+    diff: async (projectId: string, taskId: string) => (await app.pipeline?.diff(getTask(core, projectId, taskId))) ?? "",
     live(projectId: string, sessionId: string) {
       if (getSession(core, sessionId).project_id !== projectId) throw new CoreError("NOT_FOUND", "Sessão não encontrada");
       return live.read(sessionId);
@@ -174,7 +182,7 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
 }
 
 /** These only read, so the window does not need a refresh after them. */
-export const READS: ReadonlySet<string> = new Set<keyof Api>(["overview", "agents", "tasks", "task", "live", "docs", "doc", "proposals"]);
+export const READS: ReadonlySet<string> = new Set<keyof Api>(["overview", "agents", "tasks", "task", "diff", "live", "docs", "doc", "proposals"]);
 
 export type Api = ReturnType<typeof createApi>;
 export type Remote = { [K in keyof Api]: (...args: Parameters<Api[K]>) => Promise<Awaited<ReturnType<Api[K]>>> };

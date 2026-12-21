@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { HumanRequest } from "../api.ts";
 import type { Account, Priority, Project } from "../core/types.ts";
 import { api, useAction, useData } from "./bridge.ts";
-import { ACTIVITY, lines, OBSTACLE, PRIORITY, STATE } from "./labels.ts";
+import { ACTIVITY, GATE, lines, OBSTACLE, PRIORITY, STATE } from "./labels.ts";
 import type { Page } from "./main.tsx";
 import { Checks, Empty, Field, Problem, Tag, tone } from "./parts.tsx";
 import { Requests } from "./requests.tsx";
@@ -29,7 +29,7 @@ export function ProjectPage({ project, accounts, requests, go }: { project: Proj
       <ul className="list">{list.map((t) => <li key={t.id}><button onClick={() => go({ at: "task", project: project.id, task: t.id })}>
         <span className="id">{t.id}</span><strong>{t.title}</strong>
         <span className="muted">
-          {["active", "awaiting_merge"].includes(t.state) && t.holder ? `${t.holder.agent}, ${ACTIVITY[t.holder.activity]}` : t.obstacles.map((o) => OBSTACLE[o]).join(", ")}
+          {["active", "awaiting_merge"].includes(t.state) && t.holder ? (t.gate ? GATE[t.gate] : `${t.holder.agent}, ${ACTIVITY[t.holder.activity]}`) : t.obstacles.map((o) => OBSTACLE[o]).join(", ")}
         </span>
         <Tag tone={tone(t.state)}>{STATE[t.state]}</Tag>
       </button></li>)}</ul>
@@ -50,14 +50,18 @@ function Setup({ project, accounts, go }: { project: Project; accounts: Account[
 }
 
 function Settings({ project, onDone }: { project: Project; onDone: () => void }) {
-  const [v, set] = useState({ priority: project.priority, max: project.max_parallel, commands: (JSON.parse(project.validation_commands) as string[]).join("\n"), stack: (JSON.parse(project.stack) as string[]).join(", ") });
+  const [v, set] = useState({ priority: project.priority, max: project.max_parallel, commands: (JSON.parse(project.validation_commands) as string[]).join("\n"), stack: (JSON.parse(project.stack) as string[]).join(", "),
+    prepare: project.prepare_command, tests: (JSON.parse(project.test_patterns) as string[]).join("\n"), sandbox: project.sandbox_commands === 1 });
   const action = useAction();
-  const save = () => action.run(() => api.updateProject(project.id, { priority: v.priority, maxParallel: v.max, validationCommands: lines(v.commands), stack: v.stack.split(",").map((s) => s.trim()).filter(Boolean) })).then((ok) => { if (ok) onDone(); });
+  const save = () => action.run(() => api.updateProject(project.id, { priority: v.priority, maxParallel: v.max, validationCommands: lines(v.commands), stack: v.stack.split(",").map((s) => s.trim()).filter(Boolean), prepareCommand: v.prepare, testPatterns: lines(v.tests), sandboxCommands: v.sandbox })).then((ok) => { if (ok) onDone(); });
   return <form className="card" onSubmit={(e) => { e.preventDefault(); void save(); }}>
     <Field label="Prioridade"><select value={v.priority} onChange={(e) => set({ ...v, priority: e.target.value as Priority })}>{Object.entries(PRIORITY).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></Field>
     <Field label="Tasks em paralelo"><input type="number" min={1} max={20} value={v.max} onChange={(e) => set({ ...v, max: Number(e.target.value) })} /></Field>
+    <Field label="Comando de preparação" hint="Roda uma vez na pasta de cada task, como npm ci"><input value={v.prepare} onChange={(e) => set({ ...v, prepare: e.target.value })} /></Field>
     <Field label="Comandos de validação" hint="Um por linha, como npm test"><textarea rows={3} value={v.commands} onChange={(e) => set({ ...v, commands: e.target.value })} /></Field>
     <Field label="Tecnologias" hint="Separadas por vírgula. Definem quais regras globais valem aqui"><input value={v.stack} onChange={(e) => set({ ...v, stack: e.target.value })} placeholder="typescript, react" /></Field>
+    <Field label="Arquivos de teste" hint="Um padrão por linha. O Provador só altera estes, e o Executor não altera os do Provador"><textarea rows={4} value={v.tests} onChange={(e) => set({ ...v, tests: e.target.value })} /></Field>
+    <label className="check"><input type="checkbox" checked={v.sandbox} onChange={(e) => set({ ...v, sandbox: e.target.checked })} /> Rodar os comandos em área protegida: só escrevem na pasta da task e só acessam os repositórios de pacotes (macOS)</label>
     <Problem text={action.error} />
     <div className="row"><button className="primary" disabled={action.busy}>Salvar</button><button type="button" onClick={onDone}>Cancelar</button></div>
   </form>;

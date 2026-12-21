@@ -5,6 +5,7 @@ import { createApi, READS } from "../api.ts";
 import { BatoApp } from "../app.ts";
 import { CoreError } from "../core/errors.ts";
 import { getAccount } from "../core/projects.ts";
+import { GitHub } from "../git/host.ts";
 import { LiveLog } from "../live.ts";
 import { Terminals } from "./terminals.ts";
 
@@ -25,7 +26,7 @@ async function main(): Promise<void> {
   const live = new LiveLog(join(dataDir, "sessions"));
   const claude = new ClaudeCodeRuntime({ deny: [dataDir], onMessage: (id, m) => { live.add(id, m); changed(); } });
   claude.onEvent(changed);
-  const bato = new BatoApp({ dataDir, promptsDir: join(root, "prompts"), runtimes: { claude }, onError: (e) => console.error(e) });
+  const bato = new BatoApp({ dataDir, promptsDir: join(root, "prompts"), runtimes: { claude }, git: { worktreesDir: join(app.getPath("userData"), "worktrees"), cacheDir: join(app.getPath("userData"), "cache"), host: new GitHub() }, onError: (e) => console.error(e) });
   await bato.start();
   const api = createApi(bato, live, (a) => (a.cli === "claude" ? checkClaudeAuth(a.dir) : Promise.resolve("unknown")));
   const terminals = new Terminals();

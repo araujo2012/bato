@@ -80,8 +80,8 @@ export function startTask(c: Core, by: string | { userIn: string }, t: {
     for (const [role, id] of Object.entries(t.agents)) c.db.run("INSERT INTO task_agent (task_id, role, agent_id) VALUES (?, ?, ?)", task.id, role, id);
     insertClaims(c, task, JSON.parse(task.areas) as string[], "granted", null);
     const sessionId = createSession(c, task.project_id, task.id, first.id);
-    c.db.run("UPDATE task SET state = 'active', route = ?, phase = ?, holder_kind = 'session', holder_session = ? WHERE id = ?",
-      t.route, t.route === "proven" ? "write_tests" : "implement", sessionId, task.id);
+    c.db.run("UPDATE task SET state = 'active', route = ?, phase = ?, holder_kind = 'session', holder_session = ?, gate = ? WHERE id = ?",
+      t.route, t.route === "proven" ? "write_tests" : "implement", sessionId, c.gates ? "prepare" : null, task.id);
     record(c, task.id, "start", caller?.id ?? null, sessionId, { route: t.route, coveredBy: t.coveredBy ?? null });
     c.db.run("INSERT INTO orchestrator_decision (project_id, task_id, decision, reason, at) VALUES (?, ?, ?, ?, ?)", task.project_id, task.id, `start:${t.route}`, t.reason, c.now());
     c.db.run("UPDATE project SET served_at = ? WHERE id = ?", c.now(), task.project_id);
@@ -96,6 +96,7 @@ function canStart(c: Core, s: Session): boolean {
   const agent = agentOf(c, s);
   if (slotObstacles(c, getProject(c, s.project_id), agent).length) return false;
   if (!s.task_id) return true;
+  if (c.db.get("SELECT 1 FROM task WHERE id = ? AND gate IS NOT NULL", s.task_id)) return false;
   // The previous owner must have ended its turn, even an Orchestrator, whose session belongs to no task.
   const busy = c.db.get(
     `SELECT 1 FROM session WHERE turn_active = 1 AND id <> ?1 AND (task_id = ?2
@@ -110,7 +111,7 @@ export function dispatch(c: Core): string[] {
       `SELECT s.id FROM session s JOIN project p ON p.id = s.project_id WHERE s.activity = 'queued' AND s.turn_active = 0
        ORDER BY ${RANK}, s.queued_at, s.rowid`);
     for (const { id } of queue) if (canStart(c, getSession(c, id))) markStarting(c, id);
-    return c.db.all<{ id: string }>("SELECT id FROM session WHERE turn_active = 1 AND launched = 0").map((s) => s.id);
+    return c.db.all<{ id: string }>("SELECT id FROM session WHERE turn_active = 1 AND launched = 0 AND (task_id IS NULL OR task_id IN (SELECT id FROM task WHERE gate IS NULL))").map((s) => s.id);
   });
 }
 

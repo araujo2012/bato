@@ -1,5 +1,14 @@
 import type { Account, Agent } from "./types.ts";
 
+/** Limits of the programs of one turn. */
+export interface TurnAccess {
+  /** Folders they may not read. */
+  deny: string[];
+  /** Folders they may write to, besides the working one. */
+  write: string[];
+  env: Record<string, string>;
+}
+
 export interface TurnInput {
   sessionId: string;
   /** Identifies this turn. Every event about it carries the same number, so late events are recognized. */
@@ -12,6 +21,7 @@ export interface TurnInput {
   prompt: string;
   /** Where the agent finds the tools of the app. The token identifies this session. */
   mcp?: { url: string; token: string };
+  access?: TurnAccess;
 }
 
 export type AgentEvent = { sessionId: string; turn: number } & (

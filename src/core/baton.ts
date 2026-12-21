@@ -2,7 +2,7 @@ import { releaseClaims } from "./claims.ts";
 import { CoreError } from "./errors.ts";
 import { emit, getAgent, getSession, getTask } from "./projects.ts";
 import { agentOf, blockTask, enqueue, release, sessionFor } from "./sessions.ts";
-import type { Agent, Baton, Core, Frame, Phase, Session, Task } from "./types.ts";
+import type { Agent, Baton, Core, Frame, Gate, Phase, Session, Task } from "./types.ts";
 
 /** Which roles each role may call. An agent can override it with `callable_roles`. */
 const CALLABLE: Record<string, readonly string[]> = {
@@ -42,13 +42,49 @@ function give(c: Core, task: Task, to: string, type: string, from: string | null
   enqueue(c, to, prompt);
 }
 
+/** The app checks what was delivered before the next turn starts. */
+function setGate(c: Core, task: Task, gate: Gate, from: string): void {
+  if (c.gates && task.worktree) c.db.run("UPDATE task SET gate = ?, gate_from = ?, gate_phase = ? WHERE id = ?", gate, from, task.phase, task.id);
+}
+
+/** The step of the app is done: the next agent may start. */
+export function openGate(c: Core, projectId: string, taskId: string): void {
+  c.db.run("UPDATE task SET gate = NULL, gate_from = NULL, gate_phase = NULL WHERE id = ? AND project_id = ?", taskId, projectId);
+}
+
+/** The step could not be done for a reason no agent can solve, such as a missing login. It is tried again after the user answers. */
+export function blockGate(c: Core, projectId: string, taskId: string, problem: string): void {
+  c.db.tx(() => {
+    const task = getTask(c, projectId, taskId);
+    if (!task.gate || (task.state !== "active" && task.state !== "awaiting_merge")) return;
+    c.db.run("UPDATE session SET turn_active = 0, activity = 'queued', queued_at = COALESCE(queued_at, ?) WHERE id = ? AND turn_active = 1 AND launched = 0", c.now(), task.holder_session);
+    blockTask(c, task, "app_step_failed", `O Bato não conseguiu continuar a ${taskId}: ${problem}`, ["Tentar de novo"]);
+  });
+}
+
+/** What was delivered did not pass. The baton goes back to the sender, in the same step as before. */
+export function rejectDelivery(c: Core, projectId: string, taskId: string, reason: string): void {
+  c.db.tx(() => {
+    const task = getTask(c, projectId, taskId);
+    if (!task.gate || !task.gate_from || !task.holder_session) return;
+    c.db.run("UPDATE session SET pending_input = NULL, queued_at = NULL, activity = 'finished' WHERE id = ?", task.holder_session);
+    c.db.run("UPDATE task SET phase = ?, state = ?, holder_session = ?, handoffs = handoffs + 1 WHERE id = ?", task.gate_phase, stateOf(task.gate_phase), task.gate_from, taskId);
+    openGate(c, projectId, taskId);
+    const back = getTask(c, projectId, taskId);
+    if (back.handoffs > maxima(c, task).max_handoffs) {
+      c.db.run("UPDATE session SET pending_input = ?, activity = 'waiting_human' WHERE id = ?", reason, task.gate_from);
+      blockTask(c, back, "handoff_limit", `A ${taskId} chegou ao limite de trocas sem passar nas validações. Como devemos continuar?`);
+    } else give(c, back, task.gate_from, "return", null, { reason }, reason);
+  });
+}
+
 /** Counts the exchange. At the limit the baton goes to the user instead, with the delivery kept in the question. */
 function overLimit(c: Core, task: Task, session: Session, kind: string, over: boolean, baton: unknown): Delivery | undefined {
   if (!over) {
     c.db.run("UPDATE task SET handoffs = handoffs + 1 WHERE id = ?", task.id);
     return undefined;
   }
-  const requestId = blockTask(c, task, kind, `Task ${task.id} reached a limit (${kind}). Pending delivery: ${JSON.stringify(baton)}`);
+  const requestId = blockTask(c, task, kind, `A ${task.id} chegou a um limite (${kind === "depth_limit" ? "agentes chamando agentes" : "trocas de bastão"}). Entrega pendente: ${JSON.stringify(baton)}`);
   release(c, session.id, "waiting_human");
   return { status: "escalated", requestId };
 }
@@ -100,9 +136,44 @@ export function passBaton(c: Core, sessionId: string, taskId: string, toAgentId:
     c.db.run("UPDATE proof SET used = 1 WHERE task_id = ?", taskId);
     c.db.run("UPDATE task SET phase = ?, state = ? WHERE id = ?", phase, stateOf(phase), taskId);
     release(c, sessionId, "finished");
-    give(c, task, sessionFor(c, task, toAgentId), "pass", sessionId, baton, describe(agent.name, baton));
+    setGate(c, task, phase === "verify" || phase === "merge" ? "deliver" : "check", sessionId);
+    if (task.phase === "verify" && phase === "implement") return afterRejection(c, task, sessionId, toAgentId, baton, describe(agent.name, baton));
+    // The Prover judges the result alone: it gets neither the reasons nor the summary of the Executor.
+    const prompt = phase === "verify" ? `The change of ${taskId} is ready to verify.${task.last_commit ? ` Commit: ${task.last_commit}. See it with: git diff ${task.base_commit} ${task.last_commit}` : ""}` : describe(agent.name, baton);
+    give(c, task, sessionFor(c, task, toAgentId), "pass", sessionId, baton, prompt);
     return DELIVERED;
   });
+}
+
+const MAX_REJECTIONS = 2;
+
+/**
+ * A context full of wrong attempts gets in the way. After two rejections the work goes to a clean session of the
+ * same agent, once. If that one also fails twice, someone else has to decide how to continue.
+ */
+function afterRejection(c: Core, task: Task, from: string, toAgentId: string, baton: Baton, prompt: string): Delivery {
+  const session = sessionFor(c, task, toAgentId);
+  c.db.run("UPDATE session SET rejections = rejections + 1 WHERE id = ?", session);
+  if (getSession(c, session).rejections < MAX_REJECTIONS) {
+    give(c, task, session, "pass", from, baton, prompt);
+    return DELIVERED;
+  }
+  if (task.restarts === 0) {
+    c.db.run("UPDATE task SET restarts = 1 WHERE id = ?", task.id);
+    const failures = c.db.all<{ commit_sha: string; evidence: string }>("SELECT commit_sha, evidence FROM proof WHERE task_id = ? AND approved = 0 ORDER BY id", task.id);
+    const fresh = sessionFor(c, task, toAgentId, true);
+    give(c, task, fresh, "pass", from, { ...baton, restarted: true },
+      `Another session tried this twice and was rejected. Start from the current code, and question its approach: the journal says what was already tried.\n\n${failures.map((f) => `Rejected ${f.commit_sha}: ${f.evidence}`).join("\n\n")}`);
+    return DELIVERED;
+  }
+  c.db.run("UPDATE task SET holder_session = ? WHERE id = ?", session, task.id);
+  c.db.run("UPDATE session SET activity = 'idle', pending_input = NULL WHERE id = ?", session);
+  record(c, task.id, "pass", from, session, baton);
+  emit(c, task.project_id, "task_failing", task.id);
+  if (!c.db.get("SELECT 1 FROM agent a JOIN project_agent p ON p.agent_id = a.id WHERE p.project_id = ? AND a.role = 'orchestrator'", task.project_id)) {
+    blockTask(c, getTask(c, task.project_id, task.id), "repeated_rejection", `A ${task.id} foi reprovada várias vezes, mesmo depois de recomeçar. Última falha: ${baton.reason}. Como devemos continuar?`);
+  }
+  return DELIVERED;
 }
 
 const maxima = (c: Core, task: Task) =>
@@ -133,6 +204,7 @@ export function callAgent(c: Core, sessionId: string, taskId: string, toAgentId:
     c.db.run("INSERT INTO call_frame (task_id, kind, caller_session, callee_session) VALUES (?, ?, ?, ?)",
       taskId, recovering ? "recovery" : "call", sessionId, callee);
     release(c, sessionId, "waiting_baton");
+    if (!recovering) setGate(c, task, "check", sessionId);
     give(c, task, callee, "call", sessionId, baton, describe(agent.name, baton));
     return DELIVERED;
   });
@@ -150,6 +222,7 @@ export function returnBaton(c: Core, sessionId: string, taskId: string, baton: B
     }
     c.db.run("UPDATE call_frame SET open = 0 WHERE id = ?", frame.id);
     release(c, sessionId, "finished");
+    setGate(c, task, "check", sessionId);
     give(c, task, frame.caller_session, "return", sessionId, baton, describe(agent.name, baton));
     return DELIVERED;
   });
@@ -176,6 +249,10 @@ export function answerHuman(c: Core, requestId: number, answer: string, toAgentI
     const task = getTask(c, request.project_id!, request.task_id);
     if (task.state !== "blocked" || !task.holder_session) return;
     c.db.run("UPDATE task SET state = state_before_block, state_before_block = NULL, handoffs = 0, recoveries = 0 WHERE id = ?", task.id);
+    if (task.gate && !toAgentId) { // the app tries its step again
+      c.db.run("UPDATE task SET holder_kind = 'session' WHERE id = ?", task.id);
+      return record(c, task.id, "from_human", null, task.holder_session, { answer });
+    }
     // If the Orchestrator had it, the step to hand over is the one it was recovering.
     const stuck = getSession(c, task.holder_session).task_id === null ? task.taken_from : null;
     const to = toAgentId ? replaceHolder(c, task, stuck ?? task.holder_session, toAgentId, false) : task.holder_session;
@@ -205,6 +282,7 @@ function assign(c: Core, orchestrator: Session, task: Task, toAgentId: string, p
   }
   const to = replaceHolder(c, task, task.taken_from, toAgentId, fresh);
   c.db.run("UPDATE task SET taken_from = NULL WHERE id = ?", task.id);
+  c.db.run("UPDATE session SET rejections = 0 WHERE id = ?", to);
   // The Orchestrator keeps its turn: it may be recovering more than one task.
   give(c, task, to, "assign", orchestrator.id, { to: toAgentId, fresh }, prompt);
   return DELIVERED;
@@ -252,7 +330,7 @@ function finish(c: Core, task: Task, state: "done" | "cancelled"): string[] {
   c.db.run("UPDATE call_frame SET open = 0 WHERE task_id = ?", task.id);
   for (const { id } of c.db.all<{ id: string }>("SELECT id FROM session WHERE task_id = ?", task.id)) release(c, id, "finished");
   for (const id of waiting) if (getSession(c, id).task_id === null) enqueue(c, id, `${task.id} ended (${state}): no answer will come.`);
-  c.db.run("UPDATE task SET state = ?, state_before_block = NULL, holder_kind = NULL, holder_session = NULL, taken_from = NULL WHERE id = ?", state, task.id);
+  c.db.run("UPDATE task SET state = ?, state_before_block = NULL, holder_kind = NULL, holder_session = NULL, taken_from = NULL, gate = NULL, gate_from = NULL, gate_phase = NULL WHERE id = ?", state, task.id);
   c.db.run("UPDATE human_request SET answered_at = ? WHERE task_id = ? AND answered_at IS NULL", c.now(), task.id);
   record(c, task.id, "close", task.holder_session, null, { state });
   releaseClaims(c, task);
@@ -288,7 +366,7 @@ export function takeBaton(c: Core, orchestratorSession: string, taskId: string, 
     const { task, holder } = checkRecoverable(c, orchestratorSession, taskId, inCycle);
     if (holder.turn_active) throw new CoreError("NOT_RECOVERABLE", "The turn is still active");
     if (task.recoveries >= maxima(c, task).max_recoveries) {
-      const requestId = blockTask(c, task, "recovery_limit", `${taskId} got stuck again after ${task.recoveries} recoveries`);
+      const requestId = blockTask(c, task, "recovery_limit", `A ${taskId} parou de novo depois de ${task.recoveries} recuperações. Como devemos continuar?`);
       return { status: "escalated", requestId };
     }
     c.db.run("UPDATE file_claim SET status = 'released' WHERE task_id = ? AND status = 'waiting'", taskId);

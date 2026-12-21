@@ -2,7 +2,7 @@ import { cancelTask, checkRecoverable, type Delivery, takeBaton } from "./baton.
 import { inWaitCycle, reportCycles } from "./claims.ts";
 import { CoreError } from "./errors.ts";
 import { crash, endTurn, handleEvent, restoreAccount, tick } from "./monitor.ts";
-import type { AgentEvent, AgentRuntime, Probe } from "./ports.ts";
+import type { AgentEvent, AgentRuntime, Probe, TurnAccess, TurnInput } from "./ports.ts";
 import { getAccount, getProject, getSession } from "./projects.ts";
 import { announceEligible, dispatch } from "./scheduling.ts";
 import { agentOf, createSession, enqueue, markLaunched } from "./sessions.ts";
@@ -13,7 +13,9 @@ export interface EngineOptions {
   graceMs?: number;
   probe?: Probe;
   /** Completes the message of a turn, such as with the documents of the agent. */
-  prepare?: (session: Session, message: string) => { prompt: string; mcp?: { url: string; token: string } };
+  prepare?: (session: Session, message: string) => { prompt: string; mcp?: { url: string; token: string }; access?: TurnAccess };
+  /** Runs after each round of launches, such as for the steps of the app itself. */
+  afterPump?: () => void;
   onError?: (error: unknown) => void;
 }
 
@@ -48,6 +50,7 @@ export class Engine {
     reportCycles(this.#core);
     for (const id of dispatch(this.#core)) this.#launch(id);
     announceEligible(this.#core);
+    this.#options.afterPump?.();
   }
 
   /** Call it every few seconds. */
@@ -115,11 +118,11 @@ export class Engine {
     };
     try {
       const agent = agentOf(c, s);
-      const { prompt, mcp } = this.#options.prepare?.(s, message) ?? { prompt: message, mcp: undefined };
+      const extra: Pick<TurnInput, "prompt" | "mcp" | "access"> = this.#options.prepare?.(s, message) ?? { prompt: message };
       const worktree = s.task_id ? c.db.get<{ worktree: string | null }>("SELECT worktree FROM task WHERE id = ?", s.task_id)?.worktree : null;
       this.#runtimeOf(s).runTurn({
         sessionId, turn: s.turn_no, cliSessionId: s.cli_session_id, agent, account: getAccount(c, agent.account_id),
-        cwd: worktree ?? getProject(c, s.project_id).path, prompt, ...(mcp ? { mcp } : {}),
+        cwd: worktree ?? getProject(c, s.project_id).path, ...extra,
       }).catch(failed);
     } catch (error) {
       failed(error);

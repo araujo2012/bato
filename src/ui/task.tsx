@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { Project } from "../core/types.ts";
 import { api, useAction, useData } from "./bridge.ts";
-import { ACTIVITY, EVENT, STATE, time } from "./labels.ts";
+import { ACTIVITY, EVENT, GATE, STATE, time } from "./labels.ts";
 import type { Page } from "./main.tsx";
 import { Empty, Field, Problem, Tag, tone } from "./parts.tsx";
 import { Requests } from "./requests.tsx";
 
-const TABS = { live: "Ao vivo", contract: "Contrato", journal: "Diário", history: "Histórico", proofs: "Provas" } as const;
+const TABS = { live: "Ao vivo", contract: "Contrato", journal: "Diário", diff: "Mudanças", history: "Histórico", proofs: "Provas" } as const;
 
 export function TaskPage({ project, task: id, go }: { project: Project; task: string; go: (p: Page) => void }) {
   const { data, error } = useData(() => api.task(project.id, id), [project.id, id]);
@@ -20,7 +20,7 @@ export function TaskPage({ project, task: id, go }: { project: Project; task: st
   return <>
     <button className="back" onClick={() => go({ at: "project", project: project.id })}>← {project.name}</button>
     <header className="row spread">
-      <div><h1><span className="id">{task.id}</span> {task.title}</h1><p>{holder && task.holder_kind === "session" ? `Com ${holder.agent}, ${ACTIVITY[holder.activity]}` : null}</p></div>
+      <div><h1><span className="id">{task.id}</span> {task.title}</h1><p>{task.gate && task.state !== "blocked" ? `Em instantes: ${GATE[task.gate]}` : holder && task.holder_kind === "session" ? `Com ${holder.agent}, ${ACTIVITY[holder.activity]}` : null}</p>{task.pr && <p><a href={task.pr} target="_blank" rel="noreferrer">Ver o pull request</a></p>}</div>
       <Tag tone={tone(task.state)}>{STATE[task.state]}</Tag>
     </header>
     <Requests requests={data.requests} go={go} />
@@ -31,10 +31,12 @@ export function TaskPage({ project, task: id, go }: { project: Project; task: st
     {tab === "live" && <Live project={project.id} sessions={sessions} />}
     {tab === "contract" && <pre className="text">{data.contract || "Sem contrato."}</pre>}
     {tab === "journal" && (data.journal ? <pre className="text">{data.journal}</pre> : <Empty>O Executor ainda não escreveu no diário.</Empty>)}
+    {tab === "diff" && <Diff project={project.id} task={id} at={task.last_commit} />}
     {tab === "history" && <ol className="history">{data.history.map((h) => {
       const c = JSON.parse(h.content) as Record<string, unknown>;
-      return <li key={h.id}><p><b>{h.sender ?? "Você"}</b> {EVENT[h.type]} {h.receiver && h.receiver !== h.sender ? <b>{h.receiver}</b> : null} <span className="muted">{time(h.at)}</span></p>{["reason", "question", "answer"].map((k) => typeof c[k] === "string" && <p key={k} className="quote">{c[k] as string}</p>)}</li>;
+      return <li key={h.id}><p><b>{h.sender ?? (h.type === "return" ? "Bato" : "Você")}</b> {EVENT[h.type]} {h.receiver && h.receiver !== h.sender ? <b>{h.receiver}</b> : null} <span className="muted">{time(h.at)}</span></p>{["reason", "question", "answer"].map((k) => typeof c[k] === "string" && <p key={k} className="quote">{c[k] as string}</p>)}</li>;
     })}</ol>}
+    {tab === "proofs" && data.validation && <details className="card"><summary>Validações: {data.validation.ok ? "passaram" : "falharam"} <code>{data.validation.commit_sha.slice(0, 10)}</code></summary><pre className="text">{data.validation.output}</pre></details>}
     {tab === "proofs" && (data.proofs.length ? data.proofs.map((p) => <article key={p.id} className="card"><p><Tag tone={p.approved ? "good" : "warn"}>{p.approved ? "Aprovada" : "Reprovada"}</Tag> <code>{p.commit_sha.slice(0, 10)}</code> <span className="muted">{time(p.at)}</span></p><pre className="text">{p.evidence}</pre></article>) : <Empty>Nenhuma prova ainda.</Empty>)}
     {!over && <footer className="row">{sure ? <><span>Cancelar para sempre?</span><button className="danger" disabled={action.busy} onClick={() => void action.run(() => api.cancelTask(project.id, id)).then(() => setSure(false))}>Cancelar a task</button><button onClick={() => setSure(false)}>Voltar</button></> : <button onClick={() => setSure(true)}>Cancelar task</button>}</footer>}
   </>;
@@ -58,6 +60,13 @@ function Start({ project, task }: { project: Project; task: string }) {
     <Problem text={action.error} />
     <button className="primary" disabled={action.busy || roles.some((r) => !agent(r))}>Iniciar task</button>
   </form>;
+}
+
+function Diff({ project, task, at }: { project: string; task: string; at: string | null }) {
+  const { data, error } = useData(() => api.diff(project, task), [project, task, at]);
+  if (error) return <Problem text={error} />;
+  if (!data) return <Empty>{data === "" ? "Nenhuma mudança entregue ainda." : "Carregando…"}</Empty>;
+  return <pre className="diff">{data.split("\n").map((l, i) => <span key={i} className={/^(diff|index|---|\+\+\+)/.test(l) ? "file" : l.startsWith("@@") ? "at" : l.startsWith("+") ? "plus" : l.startsWith("-") ? "minus" : ""}>{l}{"\n"}</span>)}</pre>;
 }
 
 function Live({ project, sessions }: { project: string; sessions: { id: string; agent: string; activity: string; turn_active: number }[] }) {

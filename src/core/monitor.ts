@@ -58,8 +58,8 @@ export function crash(c: Core, s: Session): void {
 /** Someone has to act on the tasks this session holds: the Orchestrator, or the user if it was the Orchestrator itself. */
 function abandon(c: Core, s: Session, kind: "session_idle" | "session_crashed"): void {
   if (agentOf(c, s).role !== "orchestrator") return emit(c, s.project_id, kind, s.task_id);
-  notifyHuman(c, { projectId: s.project_id, kind: "orchestrator_failed", question: "The Orchestrator stopped. No new task will start in this project until it runs again." });
-  for (const task of holdsBaton(c, s.id)) blockTask(c, task, "orchestrator_failed", `The Orchestrator stopped while recovering ${task.id}. Which agent should continue?`);
+  notifyHuman(c, { projectId: s.project_id, kind: "orchestrator_failed", question: "O Orquestrador parou. Nenhuma task nova começa neste projeto até ele voltar." });
+  for (const task of holdsBaton(c, s.id)) blockTask(c, task, "orchestrator_failed", `O Orquestrador parou enquanto recuperava a ${task.id}. Como devemos continuar?`);
 }
 
 function pauseAccount(c: Core, s: Session, status: "limit_reached" | "auth_expired"): void {
@@ -70,7 +70,7 @@ function pauseAccount(c: Core, s: Session, status: "limit_reached" | "auth_expir
   if (account.status === status) return;
   c.db.run("UPDATE account SET status = ? WHERE id = ?", status, accountId);
   notifyHuman(c, { accountId, kind: status, question: status === "limit_reached"
-    ? `${account.name} reached its usage limit. Its tasks are paused.` : `${account.name} needs a new login. Its tasks are paused.` });
+    ? `A conta ${account.name} atingiu o limite de uso. As tasks dela estão pausadas.` : `A conta ${account.name} precisa de um novo login. As tasks dela estão pausadas.` });
 }
 
 /** The limit was reset, or the user logged in again. Never switches accounts. */
@@ -98,7 +98,7 @@ export function tick(c: Core, probe?: Probe): void {
         c.db.run("UPDATE session SET activity = 'stalled' WHERE id = ?", s.id);
         if (s.after_turn) continue;
         // Nobody recovers the Orchestrator itself, so the user is told.
-        if (agentOf(c, s).role === "orchestrator") notifyHuman(c, { projectId: s.project_id, kind: "orchestrator_stalled", question: "The Orchestrator has shown no activity for a while." });
+        if (agentOf(c, s).role === "orchestrator") notifyHuman(c, { projectId: s.project_id, kind: "orchestrator_stalled", question: "O Orquestrador está sem atividade há algum tempo." });
         else emit(c, s.project_id, "session_stalled", s.task_id);
       } else if (!quiet && s.activity === "stalled") {
         c.db.run("UPDATE session SET activity = ? WHERE id = ?", s.command_since !== null ? "running_command" : "working", s.id);

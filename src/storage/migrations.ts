@@ -258,4 +258,36 @@ CREATE TABLE doc_proposal (
   decided_at INTEGER
 ) STRICT;
 `,
+  `
+ALTER TABLE project ADD COLUMN prepare_command TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN test_patterns TEXT NOT NULL DEFAULT '["**/*.test.*","**/*.spec.*","**/*_test.*","**/test_*.*","**/test/**","**/tests/**","**/__tests__/**"]';
+ALTER TABLE project ADD COLUMN sandbox_commands INTEGER NOT NULL DEFAULT 1;
+-- A step of the app itself between two agents. The next turn only starts when it is empty.
+ALTER TABLE task ADD COLUMN gate TEXT CHECK (gate IN ('prepare','check','deliver'));
+ALTER TABLE task ADD COLUMN gate_from TEXT REFERENCES session(id);
+ALTER TABLE task ADD COLUMN gate_phase TEXT;
+ALTER TABLE task ADD COLUMN git_dir TEXT;
+ALTER TABLE task ADD COLUMN base_commit TEXT;
+ALTER TABLE task ADD COLUMN last_commit TEXT;
+ALTER TABLE task ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE session ADD COLUMN rejections INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE session ADD COLUMN instructed_for TEXT;
+
+CREATE TABLE protected_test (
+  task_id TEXT NOT NULL REFERENCES task(id),
+  path TEXT NOT NULL,
+  blob TEXT NOT NULL,
+  PRIMARY KEY (task_id, path)
+) STRICT;
+
+CREATE TABLE validation_run (
+  id INTEGER PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES task(id),
+  commit_sha TEXT NOT NULL,
+  ok INTEGER NOT NULL,
+  output TEXT NOT NULL,
+  at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX validation_by_task ON validation_run(task_id);
+`,
 ];
