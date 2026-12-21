@@ -8,6 +8,8 @@ export interface PullRequest { project: Project; branch: string; title: string; 
 export interface Host {
   /** Opens the pull request of a branch, or finds the one that is open. Returns its address. */
   ensurePr(pr: PullRequest): Promise<string>;
+  /** Merges only if the branch is still at `commit`. Safe to repeat. Returns the commit that reached the main. */
+  merge(m: { project: Project; pr: string; commit: string; title: string }): Promise<string>;
 }
 
 /** `owner/name`, from any of the forms of a GitHub address. */
@@ -34,5 +36,17 @@ export class GitHub implements Host {
     const open = JSON.parse(await this.#gh(project, ["pr", "list", "--head", branch, "--state", "open", "--json", "url"])) as { url: string }[];
     if (open[0]) return open[0].url;
     return this.#gh(project, ["pr", "create", "--head", branch, "--base", project.main_branch, "--title", title, "--body", body]);
+  }
+
+  async merge({ project, pr, commit, title }: { project: Project; pr: string; commit: string; title: string }): Promise<string> {
+    const view = async () => JSON.parse(await this.#gh(project, ["pr", "view", pr, "--json", "state,headRefOid,mergeCommit"])) as { state: string; headRefOid: string; mergeCommit: { oid: string } | null };
+    let now = await view();
+    if (now.state === "OPEN") {
+      await this.#gh(project, ["pr", "merge", pr, "--squash", "--match-head-commit", commit, "--subject", title]);
+      now = await view();
+    }
+    if (now.state !== "MERGED" || !now.mergeCommit) throw new Error(`O pull request não foi mergeado (${now.state}): ${pr}`);
+    if (now.headRefOid !== commit) throw new Error(`O pull request foi mergeado fora do Bato, com outro commit: ${pr}`);
+    return now.mergeCommit.oid;
   }
 }

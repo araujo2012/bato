@@ -6,7 +6,7 @@ The name comes from *bastão*, Portuguese for baton. Whoever holds the baton is 
 
 ## Status
 
-In development, and the name is provisional. The app opens, keeps projects, accounts, agents, tasks and documents, and runs Claude Code agents one step at a time. Worktrees, pull requests and merges come next, so do not point it at a project you care about yet.
+In development, and the name is provisional. The app opens, keeps projects, accounts, agents, tasks and documents, and runs Claude Code agents one step at a time, each task in its own worktree, up to the merge of its pull request. It has not been tried with real agents yet, so do not point it at a project you care about yet.
 
 ## Development
 

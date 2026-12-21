@@ -3,11 +3,12 @@ import { join } from "node:path";
 import { emit, getProject } from "../core/projects.ts";
 import type { Core } from "../core/types.ts";
 import { areasOf, logAccess, readerOf, type Reader, visible } from "./access.ts";
+import { mainState } from "./main-state.ts";
 import { accessOf, BUILT_IN_ROLES } from "./matrix.ts";
 import { pendingProposals } from "./proposals.ts";
 import { type DocStore, GLOBAL, type IndexedDoc } from "./store.ts";
 
-export interface ContextOptions { promptsDir: string; /** In characters. */ budget?: number }
+export interface ContextOptions { promptsDir: string; /** In characters. */ budget?: number; /** The part of the code map for some areas. */ map?: (projectId: string, areas: string[]) => string | undefined }
 const DEFAULT_BUDGET = 60_000;
 
 /** These roles work outside the normal flow of the baton. */
@@ -63,6 +64,10 @@ export function buildContext(c: Core, store: DocStore, sessionId: string, option
     .sort((a, b) => order.indexOf(a.doc.type) - order.indexOf(b.doc.type))
     .map(({ doc, access }) => ({ type: doc.type, full: access === "summary" ? indexLine(doc) : section(doc), short: indexLine(doc), shortened: false }));
 
+  if (accessOf(agent.role, "main_state", agent.reads) === "required") fixed.push(`## Estado da main\n${mainState(c, session.project_id)}`);
+  const map = task && accessOf(agent.role, "code_map", agent.reads) === "required" ? options.map?.(session.project_id, areasOf(c, task)) : undefined;
+  if (map) parts.push({ type: "code_map", full: `### Mapa do código\n${map}`, short: "- Mapa do código: abra com get_code_map", shortened: false });
+
   const optional = seen.filter((v) => v.access === "optional").map((v) => indexLine(v.doc));
   const proposals = task ? pendingProposals(c, session.project_id, areasOf(c, task)).filter((p) => accessOf(agent.role, p.type === "playbook" ? "other_playbook" : p.type, agent.reads) !== "none") : [];
   const tail = [
@@ -74,7 +79,7 @@ export function buildContext(c: Core, store: DocStore, sessionId: string, option
   const budget = options.budget ?? DEFAULT_BUDGET;
   let text = render();
   // The contract and the rules are never cut.
-  for (const type of ["module", "lesson", "preferences"]) {
+  for (const type of ["code_map", "module", "lesson", "preferences"]) {
     for (const p of parts.filter((x) => x.type === type)) {
       if (text.length <= budget) break;
       p.shortened = true;

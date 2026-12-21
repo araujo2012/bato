@@ -8,8 +8,8 @@ export interface Core {
 }
 
 export type Route = "direct" | "proven";
-/** prepare: create the worktree. check: leave it clean for the next agent. deliver: also validate and publish. */
-export type Gate = "prepare" | "check" | "deliver";
+/** prepare: create the worktree. check: leave it clean for the next agent. deliver: also validate and publish. merge: join the latest main and merge. */
+export type Gate = "prepare" | "check" | "deliver" | "merge";
 export type Phase = "write_tests" | "implement" | "verify" | "merge";
 export type TaskState = "draft" | "ready" | "active" | "awaiting_merge" | "blocked" | "done" | "cancelled";
 export type Priority = "high" | "normal" | "low" | "paused";
@@ -41,6 +41,7 @@ export interface Task {
   holder_session: string | null; taken_from: string | null; handoffs: number; recoveries: number; created_at: number;
   branch: string | null; pr: string | null; gate: Gate | null; gate_from: string | null; gate_phase: Phase | null;
   git_dir: string | null; base_commit: string | null; last_commit: string | null; restarts: number;
+  approved_commit: string | null; accepted_commit: string | null; merge_request: string | null; merged_at: number | null;
 }
 export interface Session {
   id: string; project_id: string; task_id: string | null; agent_id: string; cli_session_id: string | null;

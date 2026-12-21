@@ -263,7 +263,7 @@ ALTER TABLE project ADD COLUMN prepare_command TEXT NOT NULL DEFAULT '';
 ALTER TABLE project ADD COLUMN test_patterns TEXT NOT NULL DEFAULT '["**/*.test.*","**/*.spec.*","**/*_test.*","**/test_*.*","**/test/**","**/tests/**","**/__tests__/**"]';
 ALTER TABLE project ADD COLUMN sandbox_commands INTEGER NOT NULL DEFAULT 1;
 -- A step of the app itself between two agents. The next turn only starts when it is empty.
-ALTER TABLE task ADD COLUMN gate TEXT CHECK (gate IN ('prepare','check','deliver'));
+ALTER TABLE task ADD COLUMN gate TEXT CHECK (gate IN ('prepare','check','deliver','merge'));
 ALTER TABLE task ADD COLUMN gate_from TEXT REFERENCES session(id);
 ALTER TABLE task ADD COLUMN gate_phase TEXT;
 ALTER TABLE task ADD COLUMN git_dir TEXT;
@@ -289,5 +289,22 @@ CREATE TABLE validation_run (
   at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX validation_by_task ON validation_run(task_id);
+`,
+  `
+-- What the Prover approved and what the user accepted. Joining the latest main without conflicts keeps both.
+ALTER TABLE task ADD COLUMN approved_commit TEXT;
+ALTER TABLE task ADD COLUMN accepted_commit TEXT;
+ALTER TABLE task ADD COLUMN merge_request TEXT;
+ALTER TABLE task ADD COLUMN merged_at INTEGER;
+
+CREATE TABLE main_state (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  commit_sha TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  validated INTEGER,
+  notes TEXT NOT NULL DEFAULT '',
+  notes_commit TEXT,
+  notes_at INTEGER
+) STRICT;
 `,
 ];

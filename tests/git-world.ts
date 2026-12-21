@@ -19,10 +19,28 @@ export const sh = (cwd: string, ...args: string[]): string =>
 export class FakeHost implements Host {
   readonly prs: PullRequest[] = [];
   fail: string | undefined;
+  /** Runs right before a merge, to change the world at the worst moment. */
+  beforePr: (() => void) | undefined;
+  readonly merged: string[] = [];
   async ensurePr(pr: PullRequest): Promise<string> {
     if (this.fail) throw new Error(this.fail);
+    const before = this.beforePr;
+    this.beforePr = undefined;
+    before?.();
     if (!this.prs.some((p) => p.branch === pr.branch)) this.prs.push(pr);
     return `https://example.test/pr/${this.prs.findIndex((p) => p.branch === pr.branch) + 1}`;
+  }
+  /** A squash merge in the remote itself, as GitHub does. */
+  async merge({ project, pr, commit, title }: Parameters<Host["merge"]>[0]): Promise<string> {
+    const { branch } = this.prs[Number(pr.split("/").at(-1)) - 1]!;
+    const origin = project.remote!;
+    if (sh(origin, "rev-parse", branch) !== commit) throw new Error("The branch moved");
+    const main = sh(origin, "rev-parse", "main");
+    const tree = sh(origin, "merge-tree", "--write-tree", main, commit);
+    const merged = sh(origin, "commit-tree", tree, "-p", main, "-m", title);
+    sh(origin, "update-ref", "refs/heads/main", merged, main);
+    this.merged.push(title);
+    return merged;
   }
 }
 
