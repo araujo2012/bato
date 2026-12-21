@@ -184,3 +184,10 @@ test("only the Executor that holds the baton writes the journal, in about one pa
   claimFiles(w.core, executor, t, ["lib/**"]);
   updateJournal(w.core, store, executor, t, "ok");
 });
+
+test("the instructions work with the line endings of Windows", () => {
+  const { w, store } = setup();
+  for (const name of ["base", "orchestrator"]) writeFileSync(join(dir, `${name}.md`), readFileSync(join(prompts.promptsDir, `${name}.md`), "utf8").replace(/\r?\n/g, "\r\n"));
+  const orchestrator = (promptsDir: string) => buildContext(w.core, store, w.orch("p"), { promptsDir }).text;
+  expect(orchestrator(dir)).toBe(orchestrator(prompts.promptsDir));
+});

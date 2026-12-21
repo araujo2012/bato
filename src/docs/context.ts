@@ -13,16 +13,19 @@ const DEFAULT_BUDGET = 60_000;
 /** These roles work outside the normal flow of the baton. */
 const NO_BATON = ["interlocutor", "orchestrator", "curator"];
 
+/** Windows may have changed the line endings of the file. */
+const readPrompt = (dir: string, name: string): string => readFileSync(join(dir, `${name}.md`), "utf8").replaceAll("\r\n", "\n");
+
 /** The Prover does two different jobs, with instructions of their own. */
 const instructionFile = ({ agent, task }: Reader): string => (agent.role === "prover" ? `prover.${task?.phase === "write_tests" ? "write_tests" : "verify"}` : agent.role);
 
 function instructions(c: Core, r: Reader, dir: string, whole = true): string {
   const { agent, session, task } = r;
-  let base = whole ? readFileSync(join(dir, "base.md"), "utf8") : "";
+  let base = whole ? readPrompt(dir, "base") : "";
   if (whole && NO_BATON.includes(agent.role)) base = base.slice(0, base.indexOf("BASTÃO\n"));
   const file = instructionFile(r);
   c.db.run("UPDATE session SET instructed_for = ? WHERE id = ?", file, session.id);
-  const own = agent.instructions || ((BUILT_IN_ROLES as readonly string[]).includes(agent.role) ? readFileSync(join(dir, `${file}.md`), "utf8") : "");
+  const own = agent.instructions || ((BUILT_IN_ROLES as readonly string[]).includes(agent.role) ? readPrompt(dir, file) : "");
   const project = getProject(c, session.project_id);
   const values: Record<string, string> = {
     nome_agente: agent.name, funcao: agent.role, projeto: project.name, max_paralelo: String(project.max_parallel),
