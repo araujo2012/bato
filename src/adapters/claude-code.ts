@@ -1,4 +1,4 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { AgentEvent, AgentRuntime, TurnInput } from "../core/ports.ts";
@@ -20,12 +20,36 @@ const EDIT = ["Edit", "Write", "NotebookEdit"];
 /** Roles that only read the code. */
 const READ_ONLY = ["interlocutor", "orchestrator", "curator"];
 
+/** The terminal of the login. The user finishes it in the official flow, and the app never sees the credentials. */
+export function claudeLogin(dir: string): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+  return { file: found(), args: ["auth", "login", "--claudeai"], env: cliEnv({ CLAUDE_CONFIG_DIR: dir }) };
+}
+
+const found = (): string => {
+  const bin = locate("claude");
+  if (!bin) throw new Error("O Claude Code não foi encontrado neste computador");
+  return bin;
+};
+
+/** Asks the CLI itself. Without a clear answer, says so instead of guessing. */
+export function checkClaudeAuth(dir: string): Promise<"ok" | "expired" | "unknown"> {
+  return new Promise((resolve) => {
+    try {
+      execFile(found(), ["auth", "status", "--json"], { env: cliEnv({ CLAUDE_CONFIG_DIR: dir }), timeout: 15_000 }, (_, stdout) => {
+        try { resolve((JSON.parse(stdout) as { loggedIn: boolean }).loggedIn ? "ok" : "expired"); } catch { resolve("unknown"); }
+      });
+    } catch { resolve("unknown"); }
+  });
+}
+
 export function permissionArgs(role: string, deny: string[]): string[] {
   const readOnly = READ_ONLY.includes(role);
   const allowed = ["mcp__bato", "Read", "Glob", "Grep", ...(readOnly ? [] : ["Bash", ...EDIT, "Task"])];
   const denied = [...REMOTE, ...deny.map((d) => `Read(/${d.replaceAll("\\", "/")}/**)`), ...(readOnly ? ["Bash", ...EDIT] : [])];
   // dontAsk refuses what is not allowed, instead of waiting for someone to answer.
-  return ["--permission-mode", "dontAsk", "--allowedTools", allowed.join(","), "--disallowedTools", denied.join(",")];
+  // Leaves out the CLI's own ways to schedule work or reach other sessions, which would go around the baton.
+  const tools = ["Read", "Glob", "Grep", "ToolSearch", ...(readOnly ? [] : ["Bash", ...EDIT, "Task"])];
+  return ["--tools", tools.join(","), "--permission-mode", "dontAsk", "--allowedTools", allowed.join(","), "--disallowedTools", denied.join(",")];
 }
 
 /**
@@ -66,8 +90,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   async runTurn(input: TurnInput): Promise<void> {
-    const bin = this.#options.bin ?? locate("claude");
-    if (!bin) throw new Error("Claude Code was not found on this computer");
+    const bin = this.#options.bin ?? found();
     if (this.#live.has(input.sessionId)) throw new Error("This session already has a process");
     const cliSessionId = input.cliSessionId ?? randomUUID();
     const args = [...(this.#options.binArgs ?? []), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -101,6 +124,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   async stop(sessionId: string): Promise<void> {
     const live = this.#live.get(sessionId);
     if (live) await endTree(live.child);
+  }
+
+  async stopAll(): Promise<void> {
+    await Promise.all([...this.#live.keys()].map((id) => this.stop(id)));
   }
 
   #send(live: Live, message: unknown): void {

@@ -6,14 +6,15 @@ The name comes from *bastão*, Portuguese for baton. Whoever holds the baton is 
 
 ## Status
 
-In development, and the name is provisional. The core works with simulated agents: tasks, baton, routes, file reservations, slots, monitoring and recovery. Real agents, Git and the interface come next.
+In development, and the name is provisional. The app opens, keeps projects, accounts, agents, tasks and documents, and runs Claude Code agents one step at a time. Worktrees, pull requests and merges come next, so do not point it at a project you care about yet.
 
 ## Development
 
-Requires Node 24 or newer.
+Requires Node 24 or newer, Git, and [Claude Code](https://code.claude.com/docs) for running agents.
 
 ```bash
 npm install
+npm start         # builds and opens the app
 npm run typecheck
 npm test
 ```
