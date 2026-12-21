@@ -189,7 +189,8 @@ test("permissions follow the role, and remote Git is never allowed", () => {
   const executor = permissionArgs("executor", ["/data"]).join(" ");
   expect(executor).toContain("Bash(git push:*)");
   expect(executor).toContain("Read(//data/**)");
-  expect(sandboxSettings(["/data"], "darwin")).toMatchObject({ sandbox: { enabled: true, allowUnsandboxedCommands: false, filesystem: { denyRead: ["/data"] } } });
+  expect(sandboxSettings(["/data"], ["/repo/.git/objects"], "darwin")).toMatchObject({ sandbox: { enabled: true, allowUnsandboxedCommands: false, filesystem: { denyRead: expect.arrayContaining(["/data", "~/.ssh"]), allowWrite: ["/repo/.git/objects"] } } });
+  expect(executor).toContain("Edit(*)");
   const curator = permissionArgs("curator", []);
   expect(curator[curator.indexOf("--allowedTools") + 1]).not.toMatch(/Bash|Edit|Write/);
   expect(cliEnv({ A: "1" }, { OPENAI_API_KEY: "k", CLAUDECODE: "1", PATH: "/bin" })).toEqual({ PATH: "/bin", A: "1" });

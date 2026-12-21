@@ -84,6 +84,7 @@ export function viewTask(c: Core, store: DocStore, sessionId: string, taskId?: s
   const may = (kind: DocKind) => accessOf(r.agent.role, kind, r.agent.reads) !== "none";
   return {
     id: task.id, title: task.title, state: task.state, route: task.route, phase: task.phase, areas: areasOf(c, task),
+    ...(task.worktree ? { branch: task.branch, base_commit: task.base_commit, last_commit: task.last_commit } : {}),
     ...(may("contract") ? { contract: store.readTaskFile(task.project_id, id, "contract.md") } : {}),
     ...(may("journal") ? { journal: store.readTaskFile(task.project_id, id, "journal.md") } : {}),
     ...(may("evidence") ? { proofs: c.db.all("SELECT commit_sha, approved, evidence, at FROM proof WHERE task_id = ? ORDER BY id", id) } : {}),

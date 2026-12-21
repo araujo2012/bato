@@ -8,8 +8,9 @@ import type { Baton, Core } from "../core/types.ts";
 import { logAccess, readDoc, readerOf, searchDocs, updateJournal, viewTask, visible } from "../docs/access.ts";
 import { proposeDoc } from "../docs/proposals.ts";
 import type { DocStore } from "../docs/store.ts";
+import type { Pipeline } from "../git/pipeline.ts";
 
-export interface ToolContext { core: Core; engine: Engine; store: DocStore }
+export interface ToolContext { core: Core; engine: Engine; store: DocStore; pipeline?: Pipeline | undefined }
 export interface Tool {
   description: string;
   /** Roles that see the tool. Without it, every role does. */
@@ -68,15 +69,15 @@ export const TOOLS: Record<string, Tool> = {
   }),
   pass_baton: tool({
     description: "You finished your part: another agent continues.", roles: WORKERS, custom: true, input: { task_id, to_agent: z.string(), ...batonShape },
-    run: ({ core }, s, a) => delivered(passBaton(core, s, a.task_id, a.to_agent, batonOf(a as Baton))),
+    run: async ({ core, pipeline }, s, a) => { await pipeline?.beforeHandover(s, a.task_id, "pass"); return delivered(passBaton(core, s, a.task_id, a.to_agent, batonOf(a as Baton))); },
   }),
   call_agent: tool({
     description: "Asks another agent for help. The answer arrives as your next message.", roles: WORKERS, custom: true, input: { task_id, to_agent: z.string(), ...batonShape },
-    run: ({ core }, s, a) => delivered(callAgent(core, s, a.task_id, a.to_agent, batonOf(a as Baton))),
+    run: async ({ core, pipeline }, s, a) => { await pipeline?.beforeHandover(s, a.task_id, "call"); return delivered(callAgent(core, s, a.task_id, a.to_agent, batonOf(a as Baton))); },
   }),
   return_baton: tool({
     description: "Answers the agent that called you.", roles: WORKERS, custom: true, input: { task_id, ...batonShape },
-    run: ({ core }, s, a) => delivered(returnBaton(core, s, a.task_id, batonOf(a as Baton))),
+    run: async ({ core, pipeline }, s, a) => { await pipeline?.beforeHandover(s, a.task_id, "return"); return delivered(returnBaton(core, s, a.task_id, batonOf(a as Baton))); },
   }),
   claim_files: tool({
     description: "Reserves more files before you change them.", roles: ["executor", "prover"], input: { task_id, files: z.array(z.string()).min(1) },
@@ -95,7 +96,7 @@ export const TOOLS: Record<string, Tool> = {
   }),
   submit_proof: tool({
     description: "Approves or rejects one commit, with evidence.", roles: ["prover"], input: { task_id, commit: z.string(), approved: z.boolean(), evidence: z.string().min(1) },
-    run: ({ core }, s, a) => { submitProof(core, s, a.task_id, a); return "Recorded. Now pass the baton."; },
+    run: async ({ core, pipeline }, s, a) => { submitProof(core, s, a.task_id, { ...a, commit: (await pipeline?.commitToProve(s, a.task_id, a.commit)) ?? a.commit }); return "Recorded. Now pass the baton."; },
   }),
   get_graph: tool({
     description: "Reads the tasks of the project, what keeps each one from starting, and the free slots.", roles: ["orchestrator"], input: {},

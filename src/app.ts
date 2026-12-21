@@ -4,17 +4,22 @@ import { Engine, type EngineOptions } from "./core/engine.ts";
 import { recoverAfterRestart } from "./core/monitor.ts";
 import type { AgentRuntime } from "./core/ports.ts";
 import type { Core, Session } from "./core/types.ts";
-import { buildContext, changesSince } from "./docs/context.ts";
+import { buildContext, changesSince, newInstructions } from "./docs/context.ts";
 import { DocStore } from "./docs/store.ts";
+import type { Host } from "./git/host.ts";
+import { Pipeline } from "./git/pipeline.ts";
 import { BatoMcp } from "./mcp/server.ts";
 import { issueToken } from "./mcp/tokens.ts";
+import { type CommandRunner, runCommand } from "./platform/commands.ts";
 import { Db } from "./storage/db.ts";
 
-export interface AppOptions extends Omit<EngineOptions, "prepare"> {
+export interface AppOptions extends Omit<EngineOptions, "prepare" | "afterPump"> {
   dataDir: string;
   promptsDir: string;
   runtimes: Record<string, AgentRuntime>;
   now?: () => number;
+  /** Without it, tasks run in the folder of the project, with no branches or validations. */
+  git?: { worktreesDir: string; cacheDir: string; host: Host; run?: CommandRunner };
   contextBudget?: number;
 }
 
@@ -24,6 +29,7 @@ export class BatoApp {
   readonly store: DocStore;
   readonly engine: Engine;
   readonly mcp: BatoMcp;
+  readonly pipeline: Pipeline | undefined;
   readonly dataDir: string;
   readonly #options: AppOptions;
   #timer: NodeJS.Timeout | undefined;
@@ -32,10 +38,14 @@ export class BatoApp {
     this.#options = options;
     this.dataDir = resolve(options.dataDir);
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
-    this.core = { db: new Db(join(this.dataDir, "bato.db")), now: options.now ?? Date.now };
+    this.core = { db: new Db(join(this.dataDir, "bato.db")), now: options.now ?? Date.now, gates: options.git !== undefined };
     this.store = new DocStore(this.core, this.dataDir);
-    this.engine = new Engine(this.core, options.runtimes, { ...options, prepare: (s, m) => this.#prepare(s, m) });
-    this.mcp = new BatoMcp({ core: this.core, engine: this.engine, store: this.store }, options.onError);
+    this.engine = new Engine(this.core, options.runtimes, { ...options, prepare: (s, m) => this.#prepare(s, m), afterPump: () => this.pipeline?.run() });
+    this.pipeline = options.git && new Pipeline({
+      core: this.core, store: this.store, run: runCommand, ...options.git, deny: [this.dataDir],
+      onChange: () => this.engine.pump(), ...(options.onError ? { onError: options.onError } : {}),
+    });
+    this.mcp = new BatoMcp({ core: this.core, engine: this.engine, store: this.store, pipeline: this.pipeline }, options.onError);
   }
 
   async start(tickMs = 5000): Promise<void> {
@@ -47,6 +57,7 @@ export class BatoApp {
 
   async close(): Promise<void> {
     clearInterval(this.#timer);
+    await this.pipeline?.close();
     this.engine.dispose();
     await this.mcp.close();
     this.core.db.close();
@@ -55,8 +66,8 @@ export class BatoApp {
   /** The first turn gets the whole context. The following ones get only what changed. */
   #prepare(s: Session, message: string) {
     const prompt = s.cli_session_id
-      ? [message, changesSince(this.core, this.store, s.id)].filter(Boolean).join("\n\n")
+      ? [newInstructions(this.core, s.id, this.#options.promptsDir), message, changesSince(this.core, this.store, s.id)].filter(Boolean).join("\n\n")
       : `${buildContext(this.core, this.store, s.id, { promptsDir: this.#options.promptsDir, ...(this.#options.contextBudget ? { budget: this.#options.contextBudget } : {}) }).text}\n\n## Agora\n${message}`;
-    return { prompt, mcp: { url: this.mcp.url, token: issueToken(this.core, s.id) } };
+    return { prompt, mcp: { url: this.mcp.url, token: issueToken(this.core, s.id) }, ...(this.pipeline ? { access: this.pipeline.access(s) } : {}) };
   }
 }

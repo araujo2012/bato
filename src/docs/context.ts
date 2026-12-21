@@ -13,16 +13,21 @@ const DEFAULT_BUDGET = 60_000;
 /** These roles work outside the normal flow of the baton. */
 const NO_BATON = ["interlocutor", "orchestrator", "curator"];
 
-function instructions(c: Core, r: Reader, dir: string): string {
+/** The Prover does two different jobs, with instructions of their own. */
+const instructionFile = ({ agent, task }: Reader): string => (agent.role === "prover" ? `prover.${task?.phase === "write_tests" ? "write_tests" : "verify"}` : agent.role);
+
+function instructions(c: Core, r: Reader, dir: string, whole = true): string {
   const { agent, session, task } = r;
-  let base = readFileSync(join(dir, "base.md"), "utf8");
-  if (NO_BATON.includes(agent.role)) base = base.slice(0, base.indexOf("BASTÃO\n"));
-  const file = agent.role === "prover" ? `prover.${task?.phase === "write_tests" ? "write_tests" : "verify"}` : agent.role;
+  let base = whole ? readFileSync(join(dir, "base.md"), "utf8") : "";
+  if (whole && NO_BATON.includes(agent.role)) base = base.slice(0, base.indexOf("BASTÃO\n"));
+  const file = instructionFile(r);
+  c.db.run("UPDATE session SET instructed_for = ? WHERE id = ?", file, session.id);
   const own = agent.instructions || ((BUILT_IN_ROLES as readonly string[]).includes(agent.role) ? readFileSync(join(dir, `${file}.md`), "utf8") : "");
   const project = getProject(c, session.project_id);
   const values: Record<string, string> = {
     nome_agente: agent.name, funcao: agent.role, projeto: project.name, max_paralelo: String(project.max_parallel),
     comandos_validacao: (JSON.parse(project.validation_commands) as string[]).join(" ; ") || "nenhuma configurada",
+    modo: project.guardian_mode, commit: task?.last_commit ?? "atual",
   };
   // Only the templates are filled in. Text written by agents is added later, so it can never act as a template.
   return `${base}\n${own}`.replace(/\{\{(\w+)\}\}/g, (all, key: string) => values[key] ?? all);
@@ -77,6 +82,12 @@ export function buildContext(c: Core, store: DocStore, sessionId: string, option
   if (tooBig && task) emit(c, session.project_id, "scope_too_big", task.id);
   for (const v of required) logAccess(c, store, sessionId, v.doc, "required");
   return { text, shortened: parts.filter((p) => p.shortened).map((p) => p.short), tooBig };
+}
+
+/** The instructions of the new step, when the same session now has another job. */
+export function newInstructions(c: Core, sessionId: string, promptsDir: string): string | undefined {
+  const r = readerOf(c, sessionId);
+  return r.session.instructed_for === instructionFile(r) ? undefined : `## Nova etapa\n${instructions(c, r, promptsDir, false).trim()}`;
 }
 
 /** Required documents that changed, appeared or were removed since this session last received them. Sent with the next baton. */

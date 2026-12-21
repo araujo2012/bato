@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, execFile } from "node:child_proces
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { AgentEvent, AgentRuntime, TurnInput } from "../core/ports.ts";
+import { PACKAGE_DOMAINS, SECRET_FOLDERS } from "../platform/commands.ts";
 import { cliEnv, endTree, launch, locate } from "../platform/processes.ts";
 
 export interface ClaudeOptions {
@@ -44,7 +45,8 @@ export function checkClaudeAuth(dir: string): Promise<"ok" | "expired" | "unknow
 
 export function permissionArgs(role: string, deny: string[]): string[] {
   const readOnly = READ_ONLY.includes(role);
-  const allowed = ["mcp__bato", "Read", "Glob", "Grep", ...(readOnly ? [] : ["Bash", ...EDIT, "Task"])];
+  // With (*), only the working folder is allowed. The bare name would allow the whole disk.
+  const allowed = ["mcp__bato", "Read(*)", "Glob", "Grep", ...(readOnly ? [] : ["Bash", ...EDIT.map((t) => `${t}(*)`), "Task"])];
   const denied = [...REMOTE, ...deny.map((d) => `Read(/${d.replaceAll("\\", "/")}/**)`), ...(readOnly ? ["Bash", ...EDIT] : [])];
   // dontAsk refuses what is not allowed, instead of waiting for someone to answer.
   // Leaves out the CLI's own ways to schedule work or reach other sessions, which would go around the baton.
@@ -56,13 +58,13 @@ export function permissionArgs(role: string, deny: string[]): string[] {
  * Rules on tools do not cover what a shell command does, so commands also run in the CLI's own sandbox.
  * It does not exist on native Windows, where only the rules above apply.
  */
-export function sandboxSettings(deny: string[], platform = process.platform): Record<string, unknown> {
+export function sandboxSettings(deny: string[], write: string[] = [], platform = process.platform): Record<string, unknown> {
   if (platform === "win32") return {};
   return {
     sandbox: {
       enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
-      filesystem: { denyRead: deny, denyWrite: deny },
-      network: { allowLocalBinding: true, allowedDomains: ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"], deniedDomains: ["github.com", "*.github.com"] },
+      filesystem: { denyRead: [...SECRET_FOLDERS, ...deny], denyWrite: deny, ...(write.length ? { allowWrite: write } : {}) },
+      network: { allowLocalBinding: true, allowedDomains: PACKAGE_DOMAINS, deniedDomains: ["github.com", "*.github.com"] },
     },
   };
 }
@@ -93,16 +95,17 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const bin = this.#options.bin ?? found();
     if (this.#live.has(input.sessionId)) throw new Error("This session already has a process");
     const cliSessionId = input.cliSessionId ?? randomUUID();
+    const deny = [...new Set([...(this.#options.deny ?? []), ...(input.access?.deny ?? [])])];
     const args = [...(this.#options.binArgs ?? []), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       // Only what the app gives: no hooks, servers or settings of the user or the repository.
       "--setting-sources", "", "--strict-mcp-config",
-      "--settings", JSON.stringify(sandboxSettings(this.#options.deny ?? [])),
-      ...permissionArgs(input.agent.role, this.#options.deny ?? []),
+      "--settings", JSON.stringify(sandboxSettings(deny, input.access?.write)),
+      ...permissionArgs(input.agent.role, deny),
       ...(input.agent.model ? ["--model", input.agent.model] : []),
       ...(input.cliSessionId ? ["--resume", input.cliSessionId] : ["--session-id", cliSessionId]),
       // The variable keeps the token out of the list of processes.
       ...(input.mcp ? ["--mcp-config", JSON.stringify({ mcpServers: { bato: { type: "http", url: input.mcp.url, headers: { Authorization: "Bearer ${BATO_TOKEN}" } } } })] : [])];
-    const child = launch(bin, args, { cwd: input.cwd, env: cliEnv({ CLAUDE_CONFIG_DIR: input.account.dir, ...(input.mcp ? { BATO_TOKEN: input.mcp.token } : {}) }) });
+    const child = launch(bin, args, { cwd: input.cwd, env: cliEnv({ ...input.access?.env, CLAUDE_CONFIG_DIR: input.account.dir, ...(input.mcp ? { BATO_TOKEN: input.mcp.token } : {}) }) });
     const live: Live = { child, input, over: false, commands: new Set() };
     this.#live.set(input.sessionId, live);
     child.stdin.on("error", () => {}); // the exit event tells the story
