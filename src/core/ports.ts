@@ -10,6 +10,8 @@ export interface TurnInput {
   account: Account;
   cwd: string;
   prompt: string;
+  /** Where the agent finds the tools of the app. The token identifies this session. */
+  mcp?: { url: string; token: string };
 }
 
 export type AgentEvent = { sessionId: string; turn: number } & (

@@ -1,0 +1,87 @@
+import { useState } from "react";
+import type { HumanRequest } from "../api.ts";
+import type { Account, Priority, Project } from "../core/types.ts";
+import { api, useAction, useData } from "./bridge.ts";
+import { ACTIVITY, lines, OBSTACLE, PRIORITY, STATE } from "./labels.ts";
+import type { Page } from "./main.tsx";
+import { Checks, Empty, Field, Problem, Tag, tone } from "./parts.tsx";
+import { Requests } from "./requests.tsx";
+
+const NEEDED = ["executor", "guardian"];
+
+export function ProjectPage({ project, accounts, requests, go }: { project: Project; accounts: Account[]; requests: HumanRequest[]; go: (p: Page) => void }) {
+  const tasks = useData(() => api.tasks(project.id), [project.id]);
+  const agents = useData(() => api.agents(), []);
+  const [creating, setCreating] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const roles = new Set(agents.data?.filter((a) => (JSON.parse(a.projects) as string[]).includes(project.id)).map((a) => a.role));
+  const list = tasks.data ?? [];
+  return <>
+    <header className="row spread"><div><h1>{project.name}</h1><p className="path">{project.path}</p></div><button onClick={() => setSettings(!settings)} aria-expanded={settings}>Ajustes</button></header>
+    {settings && <Settings project={project} onDone={() => setSettings(false)} />}
+    <Requests requests={requests.filter((r) => r.project_id === project.id)} go={go} />
+    {agents.data && !NEEDED.every((r) => roles.has(r)) && <Setup project={project} accounts={accounts} go={go} />}
+    <section>
+      <div className="row spread"><h2>Tasks</h2>{!creating && <button className="primary" onClick={() => setCreating(true)}>Nova task</button>}</div>
+      <Problem text={tasks.error} />
+      {creating && <NewTask project={project} tasks={list} onDone={(id) => { setCreating(false); if (id) go({ at: "task", project: project.id, task: id }); }} />}
+      {tasks.data?.length === 0 && !creating && <Empty>Nenhuma task ainda.</Empty>}
+      <ul className="list">{list.map((t) => <li key={t.id}><button onClick={() => go({ at: "task", project: project.id, task: t.id })}>
+        <span className="id">{t.id}</span><strong>{t.title}</strong>
+        <span className="muted">
+          {["active", "awaiting_merge"].includes(t.state) && t.holder ? `${t.holder.agent}, ${ACTIVITY[t.holder.activity]}` : t.obstacles.map((o) => OBSTACLE[o]).join(", ")}
+        </span>
+        <Tag tone={tone(t.state)}>{STATE[t.state]}</Tag>
+      </button></li>)}</ul>
+    </section>
+  </>;
+}
+
+function Setup({ project, accounts, go }: { project: Project; accounts: Account[]; go: (p: Page) => void }) {
+  const [account, setAccount] = useState(accounts[0]?.id ?? "");
+  const action = useAction();
+  if (accounts.length === 0) return <section className="card"><h2>Falta uma conta</h2><p>Os agentes trabalham com a sua conta do Claude Code.</p><button className="primary" onClick={() => go({ at: "accounts" })}>Criar conta</button></section>;
+  return <form className="card" onSubmit={(e) => { e.preventDefault(); void action.run(() => api.addStandardAgents(project.id, account || accounts[0]!.id)); }}>
+    <h2>Faltam agentes neste projeto</h2>
+    <Field label="Conta dos agentes" hint="Depois você pode mudar a conta e o modelo de cada um"><select value={account} onChange={(e) => setAccount(e.target.value)}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
+    <Problem text={action.error} />
+    <button className="primary" disabled={action.busy}>Criar os agentes padrão</button>
+  </form>;
+}
+
+function Settings({ project, onDone }: { project: Project; onDone: () => void }) {
+  const [v, set] = useState({ priority: project.priority, max: project.max_parallel, commands: (JSON.parse(project.validation_commands) as string[]).join("\n"), stack: (JSON.parse(project.stack) as string[]).join(", ") });
+  const action = useAction();
+  const save = () => action.run(() => api.updateProject(project.id, { priority: v.priority, maxParallel: v.max, validationCommands: lines(v.commands), stack: v.stack.split(",").map((s) => s.trim()).filter(Boolean) })).then((ok) => { if (ok) onDone(); });
+  return <form className="card" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+    <Field label="Prioridade"><select value={v.priority} onChange={(e) => set({ ...v, priority: e.target.value as Priority })}>{Object.entries(PRIORITY).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></Field>
+    <Field label="Tasks em paralelo"><input type="number" min={1} max={20} value={v.max} onChange={(e) => set({ ...v, max: Number(e.target.value) })} /></Field>
+    <Field label="Comandos de validação" hint="Um por linha, como npm test"><textarea rows={3} value={v.commands} onChange={(e) => set({ ...v, commands: e.target.value })} /></Field>
+    <Field label="Tecnologias" hint="Separadas por vírgula. Definem quais regras globais valem aqui"><input value={v.stack} onChange={(e) => set({ ...v, stack: e.target.value })} placeholder="typescript, react" /></Field>
+    <Problem text={action.error} />
+    <div className="row"><button className="primary" disabled={action.busy}>Salvar</button><button type="button" onClick={onDone}>Cancelar</button></div>
+  </form>;
+}
+
+function NewTask({ project, tasks, onDone }: { project: Project; tasks: { id: string; title: string; state: string }[]; onDone: (id?: string) => void }) {
+  const [v, set] = useState({ title: "", objective: "", why: "", criteria: "", limits: "", areas: "", assumptions: "", dependsOn: [] as string[] });
+  const action = useAction();
+  const area = (key: "objective" | "why" | "criteria" | "limits" | "areas" | "assumptions", label: string, hint?: string, rows = 3) => (
+    <Field label={label} {...(hint ? { hint } : {})}><textarea rows={rows} value={v[key]} onChange={(e) => set({ ...v, [key]: e.target.value })} /></Field>
+  );
+  const save = () => action.run(async () => onDone(await api.createTask(project.id, {
+    title: v.title, areas: lines(v.areas), dependsOn: v.dependsOn,
+    contract: { objective: v.objective, why: v.why, criteria: lines(v.criteria), limits: lines(v.limits), assumptions: lines(v.assumptions) },
+  })));
+  const open = tasks.filter((t) => t.state !== "cancelled" && t.state !== "done");
+  return <form className="card" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+    <Field label="Título"><input value={v.title} onChange={(e) => set({ ...v, title: e.target.value })} autoFocus /></Field>
+    {area("objective", "Objetivo", undefined, 2)}{area("why", "Por quê", undefined, 2)}
+    {area("criteria", "Critérios de aceite", "Um por linha. Cada um deve poder ser provado verdadeiro ou falso")}
+    {area("areas", "Áreas previstas", "Um caminho por linha, como src/auth/**")}
+    {area("limits", "Limites", "O que não fazer. Um por linha", 2)}{area("assumptions", "Suposições", "Uma por linha", 2)}
+    {open.length > 0 && <fieldset><legend>Depende de</legend><Checks options={open.map((t) => ({ id: t.id, name: `${t.id} ${t.title}` }))} value={v.dependsOn} onChange={(d) => set({ ...v, dependsOn: d })} /></fieldset>}
+    <Problem text={action.error} />
+    <div className="row"><button className="primary" disabled={action.busy}>Criar rascunho</button><button type="button" onClick={() => onDone()}>Cancelar</button></div>
+  </form>;
+}

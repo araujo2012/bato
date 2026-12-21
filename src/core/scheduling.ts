@@ -14,9 +14,11 @@ const RANK = "CASE p.priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 WHEN 'low'
 const count = (c: Core, where: string, ...params: string[]): number =>
   c.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM session s JOIN agent a ON a.id = s.agent_id WHERE s.turn_active = 1 AND ${where}`, ...params)!.n;
 
+export const globalMax = (c: Core): number =>
+  Number(c.db.get<{ value: string }>("SELECT value FROM setting WHERE key = 'global_max_sessions'")?.value ?? GLOBAL_MAX_DEFAULT);
+
 export function freeGlobalSlots(c: Core): number {
-  const max = Number(c.db.get<{ value: string }>("SELECT value FROM setting WHERE key = 'global_max_sessions'")?.value ?? GLOBAL_MAX_DEFAULT);
-  return Math.max(0, max - count(c, `a.role NOT IN ${NOT_A_TASK_SLOT}`));
+  return Math.max(0, globalMax(c) - count(c, `a.role NOT IN ${NOT_A_TASK_SLOT}`));
 }
 
 const freeProjectSlots = (c: Core, project: Project): number =>
@@ -55,15 +57,16 @@ export function obstacles(c: Core, projectId: string, taskId: string, agent?: Ag
   return [...out, ...(bySlot[0] ?? ["account_unavailable"])];
 }
 
-export function startTask(c: Core, orchestratorSession: string, t: {
+/** `by` is the session of an Orchestrator, or the project when the user starts the task by hand. */
+export function startTask(c: Core, by: string | { userIn: string }, t: {
   taskId: string; route: Route; reason: string; agents: { executor: string; guardian: string; prover?: string };
   /** Required by the direct route: why no new test is needed. */
   coveredBy?: "existing_tests" | "text_only";
 }): string {
   return c.db.tx(() => {
-    const caller = getSession(c, orchestratorSession);
-    if (agentOf(c, caller).role !== "orchestrator") throw new CoreError("NOT_ALLOWED", "Only the Orchestrator starts tasks");
-    const task = getTask(c, caller.project_id, t.taskId);
+    const caller = typeof by === "string" ? getSession(c, by) : undefined;
+    if (caller && agentOf(c, caller).role !== "orchestrator") throw new CoreError("NOT_ALLOWED", "Only the Orchestrator starts tasks");
+    const task = getTask(c, caller?.project_id ?? (by as { userIn: string }).userIn, t.taskId);
     if (t.route === "direct" && !t.coveredBy) throw new CoreError("INVALID", "The direct route needs existing tests or a text-only change");
     if (t.route === "proven" && !t.agents.prover) throw new CoreError("INVALID", "The proven route needs a Prover");
     if (!t.reason.trim()) throw new CoreError("INVALID", "Say why you chose this route");
@@ -79,7 +82,7 @@ export function startTask(c: Core, orchestratorSession: string, t: {
     const sessionId = createSession(c, task.project_id, task.id, first.id);
     c.db.run("UPDATE task SET state = 'active', route = ?, phase = ?, holder_kind = 'session', holder_session = ? WHERE id = ?",
       t.route, t.route === "proven" ? "write_tests" : "implement", sessionId, task.id);
-    record(c, task.id, "start", orchestratorSession, sessionId, { route: t.route, coveredBy: t.coveredBy ?? null });
+    record(c, task.id, "start", caller?.id ?? null, sessionId, { route: t.route, coveredBy: t.coveredBy ?? null });
     c.db.run("INSERT INTO orchestrator_decision (project_id, task_id, decision, reason, at) VALUES (?, ?, ?, ?, ?)", task.project_id, task.id, `start:${t.route}`, t.reason, c.now());
     c.db.run("UPDATE project SET served_at = ? WHERE id = ?", c.now(), task.project_id);
     // Reserving the slot in this same transaction keeps two starts from sharing the last one.

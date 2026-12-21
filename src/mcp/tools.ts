@@ -1,0 +1,159 @@
+import { z } from "zod";
+import { askHuman, assignTask, callAgent, passBaton, returnBaton, submitProof } from "../core/baton.ts";
+import { claimFiles } from "../core/claims.ts";
+import type { Engine } from "../core/engine.ts";
+import { CoreError } from "../core/errors.ts";
+import { offers, obstacles, startTask } from "../core/scheduling.ts";
+import type { Baton, Core } from "../core/types.ts";
+import { logAccess, readDoc, readerOf, searchDocs, updateJournal, viewTask, visible } from "../docs/access.ts";
+import { proposeDoc } from "../docs/proposals.ts";
+import type { DocStore } from "../docs/store.ts";
+
+export interface ToolContext { core: Core; engine: Engine; store: DocStore }
+export interface Tool {
+  description: string;
+  /** Roles that see the tool. Without it, every role does. */
+  roles?: readonly string[];
+  /** A role created by the user takes part in the baton too. */
+  custom?: boolean;
+  input: z.ZodRawShape;
+  run(ctx: ToolContext, sessionId: string, args: never): unknown;
+}
+
+const batonShape = {
+  reason: z.string().min(1).describe("Why you are handing it over"),
+  done_so_far: z.string().min(1).describe("What was done"),
+  expected: z.string().min(1).describe("What you expect from whoever receives it"),
+  files: z.array(z.string()).optional(),
+  evidence: z.string().optional(),
+};
+const task_id = z.string().describe("For example T-42");
+const WORKERS = ["executor", "prover", "guardian", "orchestrator"] as const;
+const END = "Delivered. End your turn now: do nothing else.";
+
+/** Keeps the arguments of each tool typed from its own shape. */
+const tool = <S extends z.ZodRawShape>(t: Omit<Tool, "input" | "run"> & { input: S; run(ctx: ToolContext, sessionId: string, args: z.infer<z.ZodObject<S>>): unknown }): Tool => t as unknown as Tool;
+
+const batonOf = (a: Baton): Baton => ({ reason: a.reason, done_so_far: a.done_so_far, expected: a.expected, ...(a.files ? { files: a.files } : {}), ...(a.evidence ? { evidence: a.evidence } : {}) });
+const delivered = (r: { status: string }) => (r.status === "delivered" ? END : "This task reached a limit, so the baton went to the user. End your turn now.");
+
+export const TOOLS: Record<string, Tool> = {
+  list_agents: tool({
+    description: "Lists the agents of this project, with role and availability.", input: {},
+    run: ({ core }, sessionId) => core.db.all(
+      `SELECT a.id, a.name, a.role, c.status AS account FROM agent a JOIN project_agent p ON p.agent_id = a.id JOIN account c ON c.id = a.account_id WHERE p.project_id = ? ORDER BY a.role, a.id`,
+      readerOf(core, sessionId).session.project_id),
+  }),
+  get_task: tool({
+    description: "Reads a task, in the view allowed to your role. Without task_id, reads yours.", input: { task_id: task_id.optional() },
+    run: ({ core, store }, s, a) => viewTask(core, store, s, a.task_id),
+  }),
+  search_docs: tool({
+    description: "Searches the documents your role may read.", input: { query: z.string() },
+    run: ({ core, store }, s, a) => searchDocs(core, store, s, a.query),
+  }),
+  read_doc: tool({
+    description: "Opens one document by id.", input: { id: z.string() },
+    run: ({ core, store }, s, a) => { const d = readDoc(core, store, s, a.id); return { id: d.id, status: d.status, scope: d.scope, summary: d.summary, body: d.body }; },
+  }),
+  propose_doc: tool({
+    description: "Proposes something lasting that helps future tasks. Goes to a queue: continue without waiting.",
+    input: { type: z.enum(["project", "rule", "decision", "module", "lesson", "playbook"]), summary: z.string(), content: z.string(), evidence: z.string(), scope: z.array(z.string()), from_user: z.boolean().optional() },
+    run: ({ core }, s, a) => { proposeDoc(core, s, { type: a.type, summary: a.summary, content: a.content, evidence: a.evidence, scope: a.scope, fromUser: a.from_user ?? false }); return "Queued. Continue your work."; },
+  }),
+  ask_human: tool({
+    description: "Asks the user, only when the answer changes the result. Your task waits.", roles: WORKERS, custom: true,
+    input: { task_id, question: z.string().min(1), options: z.array(z.string()).optional() },
+    run: ({ core }, s, a) => { askHuman(core, s, a.task_id, a.question, a.options); return END; },
+  }),
+  pass_baton: tool({
+    description: "You finished your part: another agent continues.", roles: WORKERS, custom: true, input: { task_id, to_agent: z.string(), ...batonShape },
+    run: ({ core }, s, a) => delivered(passBaton(core, s, a.task_id, a.to_agent, batonOf(a as Baton))),
+  }),
+  call_agent: tool({
+    description: "Asks another agent for help. The answer arrives as your next message.", roles: WORKERS, custom: true, input: { task_id, to_agent: z.string(), ...batonShape },
+    run: ({ core }, s, a) => delivered(callAgent(core, s, a.task_id, a.to_agent, batonOf(a as Baton))),
+  }),
+  return_baton: tool({
+    description: "Answers the agent that called you.", roles: WORKERS, custom: true, input: { task_id, ...batonShape },
+    run: ({ core }, s, a) => delivered(returnBaton(core, s, a.task_id, batonOf(a as Baton))),
+  }),
+  claim_files: tool({
+    description: "Reserves more files before you change them.", roles: ["executor", "prover"], input: { task_id, files: z.array(z.string()).min(1) },
+    run: ({ core, store }, s, a) => {
+      const before = new Set(visible(core, store, readerOf(core, s)).map((v) => `${v.doc.project_id}/${v.doc.id}`));
+      const { granted, heldBy } = claimFiles(core, s, a.task_id, a.files);
+      if (!granted) return `Another task has these files (${heldBy.join(", ")}). End your turn now: you will continue when they are free.`;
+      const added = visible(core, store, readerOf(core, s)).filter((v) => v.access === "required" && !before.has(`${v.doc.project_id}/${v.doc.id}`));
+      for (const v of added) logAccess(core, store, s, v.doc, "required");
+      return { granted, documents: added.map(({ doc }) => ({ id: doc.id, summary: doc.summary, status: doc.status, body: store.read(doc.project_id, doc.id).body })) };
+    },
+  }),
+  update_journal: tool({
+    description: "Rewrites the journal of the task, in up to one page. Another session must be able to continue from it.", roles: ["executor"], input: { task_id, content: z.string().min(1) },
+    run: ({ core, store }, s, a) => { updateJournal(core, store, s, a.task_id, a.content); return "Saved."; },
+  }),
+  submit_proof: tool({
+    description: "Approves or rejects one commit, with evidence.", roles: ["prover"], input: { task_id, commit: z.string(), approved: z.boolean(), evidence: z.string().min(1) },
+    run: ({ core }, s, a) => { submitProof(core, s, a.task_id, a); return "Recorded. Now pass the baton."; },
+  }),
+  get_graph: tool({
+    description: "Reads the tasks of the project, what keeps each one from starting, and the free slots.", roles: ["orchestrator"], input: {},
+    run: ({ core }, s) => {
+      const project = readerOf(core, s).session.project_id;
+      const tasks = core.db.all<{ id: string; state: string }>("SELECT id, title, state, priority, route, phase, areas, recoveries FROM task WHERE project_id = ? AND state NOT IN ('done','cancelled') ORDER BY seq", project);
+      return {
+        slots: offers(core).find((o) => o.projectId === project)?.slots ?? 0,
+        tasks: tasks.map((t) => ({ ...t, obstacles: t.state === "ready" ? obstacles(core, project, t.id) : undefined })),
+        dependencies: core.db.all("SELECT d.task_id, d.depends_on FROM task_dependency d JOIN task t ON t.id = d.task_id WHERE t.project_id = ?", project),
+      };
+    },
+  }),
+  get_activity: tool({
+    description: "Reads what each agent is doing, and the history of the baton of a task.", roles: ["orchestrator"], input: { task_id: task_id.optional() },
+    run: ({ core, store }, s, a) => {
+      const project = readerOf(core, s).session.project_id;
+      const view = a.task_id ? viewTask(core, store, s, a.task_id) : undefined;
+      return {
+        now: core.now(),
+        sessions: core.db.all("SELECT task_id, agent_id, activity, last_signal_at, command_since FROM session WHERE project_id = ?1 AND task_id IS NOT NULL AND (?2 IS NULL OR task_id = ?2) AND activity <> 'finished'", project, a.task_id ?? null),
+        ...(view ? { task: view, history: core.db.all("SELECT type, content, at FROM baton_event WHERE task_id = ? ORDER BY id DESC LIMIT 20", view.id) } : {}),
+      };
+    },
+  }),
+  start_task: tool({
+    description: "Starts an eligible task.", roles: ["orchestrator"],
+    input: { task_id, route: z.enum(["direct", "proven"]), reason: z.string().min(1), executor: z.string(), guardian: z.string(), prover: z.string().optional(), covered_by: z.enum(["existing_tests", "text_only"]).optional().describe("Required by the direct route") },
+    run: ({ core }, s, a) => {
+      startTask(core, s, { taskId: a.task_id, route: a.route, reason: a.reason, agents: { executor: a.executor, guardian: a.guardian, ...(a.prover ? { prover: a.prover } : {}) }, ...(a.covered_by ? { coveredBy: a.covered_by } : {}) });
+      return `${a.task_id} started.`;
+    },
+  }),
+  take_baton: tool({
+    description: "Takes the baton of a stuck task. If refused, the agent is working: do not insist.", roles: ["orchestrator"], input: { task_id },
+    run: async ({ engine }, s, a) => ((await engine.takeBaton(s, a.task_id)).status === "delivered" ? "You have the baton." : "Too many recoveries: the task went to the user."),
+  }),
+  assign_task: tool({
+    description: "Gives a recovered task back to an agent. Use fresh for a clean session.", roles: ["orchestrator"], input: { task_id, to_agent: z.string(), fresh: z.boolean().optional(), ...batonShape },
+    run: ({ core }, s, a) => { assignTask(core, s, a.task_id, a.to_agent, batonOf(a as Baton), a.fresh ?? false); return "Assigned."; },
+  }),
+};
+
+const BUILT_IN = new Set(["interlocutor", "orchestrator", "executor", "prover", "guardian", "curator"]);
+export const toolsFor = (role: string): [string, Tool][] =>
+  Object.entries(TOOLS).filter(([, t]) => !t.roles || t.roles.includes(role) || (t.custom && !BUILT_IN.has(role)));
+
+/** Runs a tool and turns the refusals of the app into answers the agent can understand. */
+export async function runTool(ctx: ToolContext, sessionId: string, name: string, args: unknown): Promise<{ text: string; isError: boolean }> {
+  try {
+    const role = readerOf(ctx.core, sessionId).agent.role;
+    const found = toolsFor(role).find(([n]) => n === name)?.[1];
+    if (!found) throw new CoreError("NOT_ALLOWED", `Your role does not use ${name}`);
+    const result = await found.run(ctx, sessionId, args as never);
+    ctx.engine.pump();
+    return { text: typeof result === "string" ? result : JSON.stringify(result), isError: false };
+  } catch (e) {
+    if (e instanceof CoreError) return { text: `${e.code}: ${e.message}`, isError: true };
+    throw e;
+  }
+}

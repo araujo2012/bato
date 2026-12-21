@@ -12,6 +12,8 @@ export interface EngineOptions {
   /** How long an agent may keep its turn after delivering the baton, or after an interruption. */
   graceMs?: number;
   probe?: Probe;
+  /** Completes the message of a turn, such as with the documents of the agent. */
+  prepare?: (session: Session, message: string) => { prompt: string; mcp?: { url: string; token: string } };
   onError?: (error: unknown) => void;
 }
 
@@ -32,7 +34,9 @@ export class Engine {
     this.#runtimes = new Map(Object.entries(runtimes));
     this.#graceMs = options.graceMs ?? 30_000;
     this.#options = options;
-    this.#unsubscribe = [...this.#runtimes.values()].map((r) => r.onEvent((e) => this.#onEvent(e)));
+    this.#unsubscribe = [...this.#runtimes.values()].map((r) => r.onEvent((e) => {
+      try { this.#onEvent(e); } catch (error) { this.#report(error); }
+    }));
   }
 
   dispose(): void {
@@ -103,7 +107,7 @@ export class Engine {
 
   #launch(sessionId: string): void {
     const c = this.#core;
-    const prompt = markLaunched(c, sessionId);
+    const message = markLaunched(c, sessionId);
     const s = getSession(c, sessionId);
     const failed = (error: unknown) => {
       this.#report(error);
@@ -111,10 +115,11 @@ export class Engine {
     };
     try {
       const agent = agentOf(c, s);
+      const { prompt, mcp } = this.#options.prepare?.(s, message) ?? { prompt: message, mcp: undefined };
       const worktree = s.task_id ? c.db.get<{ worktree: string | null }>("SELECT worktree FROM task WHERE id = ?", s.task_id)?.worktree : null;
       this.#runtimeOf(s).runTurn({
         sessionId, turn: s.turn_no, cliSessionId: s.cli_session_id, agent, account: getAccount(c, agent.account_id),
-        cwd: worktree ?? getProject(c, s.project_id).path, prompt,
+        cwd: worktree ?? getProject(c, s.project_id).path, prompt, ...(mcp ? { mcp } : {}),
       }).catch(failed);
     } catch (error) {
       failed(error);
