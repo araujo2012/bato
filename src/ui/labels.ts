@@ -17,6 +17,7 @@ export const EVENT: Record<string, string> = {
   start: "começou com", pass: "passou para", call: "chamou", return: "devolveu para", take: "recolheu de", assign: "atribuiu a", to_human: "perguntou a você", from_human: "respondeu a", close: "encerrou",
 };
 export const GATE: Record<string, string> = { prepare: "o Bato está preparando a pasta", check: "o Bato está conferindo a entrega", deliver: "o Bato está rodando as validações", merge: "o Bato está fazendo o merge" };
+export const MODE: Record<string, string> = { human_approval: "Eu aprovo todo merge", guardian_escalates: "O Guardião escolhe o que eu aprovo", autonomous: "O Guardião decide sozinho" };
 export const DOC: Record<string, string> = { project: "Projeto", preferences: "Preferências", rule: "Regra", decision: "Decisão", module: "Módulo", lesson: "Lição", playbook: "Playbook" };
 export const time = (at: number): string => new Date(at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 export const lines = (s: string): string[] => s.split("\n").map((x) => x.trim()).filter(Boolean);

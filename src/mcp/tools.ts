@@ -1,11 +1,15 @@
 import { z } from "zod";
-import { askHuman, assignTask, callAgent, passBaton, returnBaton, submitProof } from "../core/baton.ts";
+import { askHuman, assignTask, callAgent, passBaton, requestMerge, returnBaton, submitProof } from "../core/baton.ts";
 import { claimFiles } from "../core/claims.ts";
 import type { Engine } from "../core/engine.ts";
+import { normalizePattern } from "../core/paths.ts";
 import { CoreError } from "../core/errors.ts";
+import { getProject } from "../core/projects.ts";
 import { offers, obstacles, startTask } from "../core/scheduling.ts";
 import type { Baton, Core } from "../core/types.ts";
-import { logAccess, readDoc, readerOf, searchDocs, updateJournal, viewTask, visible } from "../docs/access.ts";
+import { areasOf, logAccess, readDoc, readerOf, searchDocs, updateJournal, viewTask, visible } from "../docs/access.ts";
+import { mainState, updateMainNotes } from "../docs/main-state.ts";
+import { accessOf } from "../docs/matrix.ts";
 import { proposeDoc } from "../docs/proposals.ts";
 import type { DocStore } from "../docs/store.ts";
 import type { Pipeline } from "../git/pipeline.ts";
@@ -48,6 +52,25 @@ export const TOOLS: Record<string, Tool> = {
   get_task: tool({
     description: "Reads a task, in the view allowed to your role. Without task_id, reads yours.", input: { task_id: task_id.optional() },
     run: ({ core, store }, s, a) => viewTask(core, store, s, a.task_id),
+  }),
+  get_main_state: tool({
+    description: "Reads the state of the main, checked now: commit, validations, merges, open pull requests, reserved files and the notes of the Guardian.", input: {},
+    run: async ({ core, pipeline }, s) => {
+      const { session, agent } = readerOf(core, s);
+      if (accessOf(agent.role, "main_state", agent.reads) === "none") throw new CoreError("NO_ACCESS", "Your role does not read the state of the main");
+      await pipeline?.fetchMain(getProject(core, session.project_id));
+      return mainState(core, session.project_id);
+    },
+  }),
+  get_code_map: tool({
+    description: "Reads the map of the code in the main: what each file exports, uses, who uses it and its tests. Without paths, uses the areas of your task.", input: { paths: z.array(z.string()).optional() },
+    run: async ({ core, pipeline }, s, a) => {
+      const r = readerOf(core, s);
+      if (accessOf(r.agent.role, "code_map", r.agent.reads) === "none") throw new CoreError("NO_ACCESS", "Your role does not read the code map");
+      const areas = a.paths?.length ? a.paths.map(normalizePattern) : r.task ? areasOf(core, r.task) : ["**"];
+      await pipeline?.codeMap(getProject(core, r.session.project_id));
+      return pipeline?.mapExcerpt(r.session.project_id, areas) ?? "There is no map yet. Explore the code.";
+    },
   }),
   search_docs: tool({
     description: "Searches the documents your role may read.", input: { query: z.string() },
@@ -97,6 +120,19 @@ export const TOOLS: Record<string, Tool> = {
   submit_proof: tool({
     description: "Approves or rejects one commit, with evidence.", roles: ["prover"], input: { task_id, commit: z.string(), approved: z.boolean(), evidence: z.string().min(1) },
     run: async ({ core, pipeline }, s, a) => { submitProof(core, s, a.task_id, { ...a, commit: (await pipeline?.commitToProve(s, a.task_id, a.commit)) ?? a.commit }); return "Recorded. Now pass the baton."; },
+  }),
+  merge_pr: tool({
+    description: "Asks for the merge of your task. The app joins the latest main, validates again and applies the decision mode. If something stops it, the baton comes back to you.", roles: ["guardian"],
+    input: { task_id, summary: z.string().min(1).describe("What changes, in one or two sentences, in Portuguese: the user may read it"), risk: z.string().min(1).describe("The risk and your recommendation, in Portuguese"), needs_user: z.boolean().describe("Whether the user should check it, in the mode guardian_escalates") },
+    run: async ({ core, pipeline }, s, a) => {
+      await pipeline?.beforeHandover(s, a.task_id, "merge");
+      requestMerge(core, s, a.task_id, { summary: a.summary, risk: a.risk, needs_user: a.needs_user });
+      return END;
+    },
+  }),
+  update_main_notes: tool({
+    description: "Rewrites the notes of the main: only what others need to know now.", roles: ["guardian"], input: { task_id, notes: z.string() },
+    run: ({ core }, s, a) => { updateMainNotes(core, s, a.task_id, a.notes); return "Saved."; },
   }),
   get_graph: tool({
     description: "Reads the tasks of the project, what keeps each one from starting, and the free slots.", roles: ["orchestrator"], input: {},

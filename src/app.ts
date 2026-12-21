@@ -67,7 +67,7 @@ export class BatoApp {
   #prepare(s: Session, message: string) {
     const prompt = s.cli_session_id
       ? [newInstructions(this.core, s.id, this.#options.promptsDir), message, changesSince(this.core, this.store, s.id)].filter(Boolean).join("\n\n")
-      : `${buildContext(this.core, this.store, s.id, { promptsDir: this.#options.promptsDir, ...(this.#options.contextBudget ? { budget: this.#options.contextBudget } : {}) }).text}\n\n## Agora\n${message}`;
+      : `${buildContext(this.core, this.store, s.id, { promptsDir: this.#options.promptsDir, map: (p, areas) => this.pipeline?.mapExcerpt(p, areas), ...(this.#options.contextBudget ? { budget: this.#options.contextBudget } : {}) }).text}\n\n## Agora\n${message}`;
     return { prompt, mcp: { url: this.mcp.url, token: issueToken(this.core, s.id) }, ...(this.pipeline ? { access: this.pipeline.access(s) } : {}) };
   }
 }

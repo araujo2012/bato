@@ -59,7 +59,7 @@ export class DocStore {
       const path = join(this.#folder(projectId), folder ?? "", name);
       this.#save(projectId, path, {
         id, layer, type: input.type, summary: oneLine(input.summary), scope: (input.scope ?? []).map(normalizePattern),
-        stack: (input.stack ?? []).map((s) => s.toLowerCase()), audience: input.audience ?? null, status: "active", verified_commit: input.verifiedCommit ?? null,
+        stack: (input.stack ?? []).map((s) => s.toLowerCase()), audience: input.audience ?? null, status: "active", verified_commit: input.verifiedCommit ?? this.#mainCommit(projectId),
         source: input.source ?? null, overrides: input.overrides ?? null, body: input.body,
       }, author, reason);
       return id;
@@ -69,7 +69,7 @@ export class DocStore {
   update(projectId: string, id: string, change: Partial<Omit<Doc, "id" | "layer" | "type">>, author: string, reason: string): void {
     this.#core.db.tx(() => {
       const { path } = this.find(projectId, id);
-      const doc = { ...this.read(projectId, id), ...change };
+      const doc = { ...this.read(projectId, id), ...(change.status === "active" ? { verified_commit: this.#mainCommit(projectId) } : {}), ...change };
       this.#save(projectId, path, { ...doc, summary: oneLine(doc.summary), scope: doc.scope.map(normalizePattern) }, author, reason);
     });
   }
@@ -148,6 +148,9 @@ export class DocStore {
     getTask(this.#core, projectId, taskId); // also keeps the id from being used as a path
     return join("projects", projectId, "tasks", taskId, name);
   }
+
+  readonly #mainCommit = (projectId: string): string | null =>
+    this.#core.db.get<{ commit_sha: string }>("SELECT commit_sha FROM main_state WHERE project_id = ?", projectId)?.commit_sha ?? null;
 
   #folder(projectId: string): string {
     return projectId === GLOBAL ? "global" : join("projects", projectId, "docs");

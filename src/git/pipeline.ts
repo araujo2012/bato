@@ -1,17 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { blockGate, openGate, rejectDelivery, requireHolder } from "../core/baton.ts";
+import { askForMerge, blockGate, finishMerge, type MergeRequest, openGate, rejectDelivery, requireHolder } from "../core/baton.ts";
 import { unclaimedFiles } from "../core/claims.ts";
 import { CoreError } from "../core/errors.ts";
 import { overlaps } from "../core/paths.ts";
 import type { TurnAccess } from "../core/ports.ts";
 import { getProject, getTask } from "../core/projects.ts";
 import type { Core, Project, Session, Task } from "../core/types.ts";
+import { mainCommit, setMain } from "../docs/main-state.ts";
 import { slug } from "../docs/format.ts";
 import type { DocStore } from "../docs/store.ts";
 import type { CommandRunner } from "../platform/commands.ts";
 import { locate } from "../platform/processes.ts";
+import { buildCodeMap, type CodeMap, excerpt } from "./code-map.ts";
 import { commitFolders, git, type TaskFolders, TaskRepo } from "./git.ts";
 import type { Host } from "./host.ts";
 
@@ -40,7 +42,9 @@ const PARALLEL_VALIDATIONS = 2;
  */
 export class Pipeline {
   readonly #o: PipelineOptions;
-  readonly #running = new Map<string, { abort: AbortController; done: Promise<void>; gate: string }>();
+  readonly #running = new Map<string, { abort: AbortController; done: Promise<void>; gate: string; project: string }>();
+  readonly #fetching = new Map<string, Promise<unknown>>();
+  readonly #maps = new Map<string, CodeMap>();
   #closed = false;
 
   constructor(options: PipelineOptions) {
@@ -56,6 +60,7 @@ export class Pipeline {
     const free = "NOT EXISTS (SELECT 1 FROM session s WHERE s.task_id = t.id AND s.turn_active = 1 AND s.launched = 1)";
     for (const t of db.all<Task>(`SELECT * FROM task t WHERE t.gate IS NOT NULL AND t.state IN ('active','awaiting_merge') AND ${free} ORDER BY t.seq`)) {
       if (t.gate === "deliver" && [...this.#running.values()].filter((r) => r.gate === "deliver").length >= PARALLEL_VALIDATIONS) continue;
+      if (t.gate === "merge" && [...this.#running.values()].some((r) => r.gate === "merge" && r.project === t.project_id)) continue; // one at a time
       this.#start(t, t.gate!, (signal) => this.#step(t, signal));
     }
     for (const t of db.all<Task>(`SELECT * FROM task t WHERE t.state IN ('done','cancelled') AND t.worktree IS NOT NULL AND ${free}`)) this.#start(t, "clean", () => this.#clean(t));
@@ -78,7 +83,7 @@ export class Pipeline {
       this.#running.delete(t.id);
       if (!this.#closed && (gate !== "clean" || !this.#task(t).worktree)) this.#o.onChange();
     });
-    this.#running.set(t.id, { abort, done, gate });
+    this.#running.set(t.id, { abort, done, gate, project: t.project_id });
   }
 
   readonly #task = (t: Task): Task => getTask(this.#o.core, t.project_id, t.id);
@@ -88,6 +93,7 @@ export class Pipeline {
     else {
       const repo = await this.repo(t);
       await this.#settle(t, repo);
+      if (t.gate === "merge") return this.#merge(t, repo, signal);
       if (t.gate === "deliver" && !(await this.#deliver(t, repo, signal))) return;
     }
     if (!signal.aborted) openGate(this.#o.core, t.project_id, t.id);
@@ -104,8 +110,7 @@ export class Pipeline {
     const { core } = this.#o;
     const project = getProject(core, t.project_id);
     if (!project.remote) throw new Error("O projeto não tem um repositório remoto chamado origin. Configure um no GitHub e tente de novo.");
-    const main = `refs/remotes/origin/${project.main_branch}`;
-    await git(project.path, ["fetch", "--quiet", "origin", `+refs/heads/${project.main_branch}:${main}`], signal);
+    const main = await this.fetchMain(project, signal);
     const branch = t.branch ?? `task/${t.id}-${slug(t.title).slice(0, 40).replace(/-+$/, "")}`;
     const dir = t.worktree ?? join(this.#o.worktreesDir, project.id, t.id);
     if (!existsSync(join(dir, ".git"))) {
@@ -152,20 +157,151 @@ export class Pipeline {
   }
 
   async #deliver(t: Task, repo: TaskRepo, signal: AbortSignal): Promise<boolean> {
-    const { core, store, host } = this.#o;
-    const project = getProject(core, t.project_id);
+    const { core } = this.#o;
     const failure = await this.validate(t, repo, t.last_commit!, signal);
     if (signal.aborted) return false;
     if (failure) {
       rejectDelivery(core, t.project_id, t.id, `The validations failed, so nothing was handed over. Fix the cause, commit and pass the baton again.\n\n${failure}`);
       return false;
     }
+    await this.#publish(t, signal);
+    return !signal.aborted;
+  }
+
+  async #publish(t: Task, signal: AbortSignal): Promise<string> {
+    const { core, store, host } = this.#o;
+    const project = getProject(core, t.project_id);
     await git(project.path, ["push", "--quiet", "origin", `${t.last_commit}:refs/heads/${t.branch}`], signal);
     const contract = store.readTaskFile(t.project_id, t.id, "contract.md") ?? "";
     const part = (title: string) => new RegExp(`^## ${title}\\n([\\s\\S]*?)(?=^## |$(?![\\s\\S]))`, "m").exec(contract)?.[1]?.trim() ?? "";
     const pr = await host.ensurePr({ project, branch: t.branch!, title: `${t.id}: ${t.title}`, body: `${part("Objetivo")}\n\n**Critérios de aceite**\n${part("Critérios de aceite")}` });
     core.db.run("UPDATE task SET pr = ? WHERE id = ?", pr, t.id);
-    return !signal.aborted;
+    return pr;
+  }
+
+  /**
+   * The merge queue. Joins the latest main, validates the result again, asks the user when the mode requires it,
+   * and merges exactly the commit that was validated. If the main moved in the meantime, starts over.
+   */
+  async #merge(first: Task, repo: TaskRepo, signal: AbortSignal): Promise<void> {
+    const { core, host } = this.#o;
+    const project = getProject(core, first.project_id);
+    const back = (reason: string) => rejectDelivery(core, first.project_id, first.id, reason);
+    for (let round = 0; round < 5; round++) {
+      const main = await this.fetchMain(project, signal);
+      if (!(await repo.isAncestor(main, this.#task(first).last_commit!))) {
+        const conflicts = await this.#join(this.#task(first), repo, main);
+        if (conflicts) return back(`The branch conflicts with the latest main in: ${conflicts.join(", ")}. The merge is open in your folder: resolve it keeping both behaviours, commit, and use merge_pr again. To give up, run git merge --abort.`);
+      }
+      const t = this.#task(first);
+      if (!core.db.get("SELECT 1 FROM validation_run WHERE task_id = ? AND commit_sha = ? AND ok = 1", t.id, t.last_commit)) {
+        const failure = await this.validate(t, repo, t.last_commit!, signal);
+        if (signal.aborted) return;
+        if (failure) return back(`After joining the latest main, the validations failed. Nothing was merged.\n\n${failure}`);
+      }
+      const request = JSON.parse(t.merge_request!) as MergeRequest;
+      const ask = project.guardian_mode === "human_approval" || (project.guardian_mode === "guardian_escalates" && request.needs_user);
+      if (ask && t.accepted_commit !== t.last_commit) return askForMerge(core, t.project_id, t.id, await this.#question(t, repo, request));
+      const pr = await this.#publish(t, signal);
+      if ((await this.fetchMain(project, signal)) !== main) continue;
+      if (signal.aborted) return;
+      const merged = await host.merge({ project, pr, commit: t.last_commit!, title: `${t.id}: ${t.title}` });
+      finishMerge(core, t.project_id, t.id, t.last_commit!, merged);
+      // The content that reached the main is the one validated above.
+      await this.fetchMain(project).then((now) => { if (now === merged) setMain(core, project.id, merged, true); }).catch((e: unknown) => this.#o.onError?.(e));
+      return;
+    }
+    throw new Error("A main mudou várias vezes durante o merge.");
+  }
+
+  /** Brings the main into the branch. A clean join keeps the approvals; a conflict is left open for the Guardian. */
+  async #join(t: Task, repo: TaskRepo, main: string): Promise<string[] | undefined> {
+    const { db } = this.#o.core;
+    try {
+      await repo.run("-c", "user.name=Bato", "-c", "user.email=bato@localhost", "merge", "--quiet", "--no-ff", "--no-edit", "--no-gpg-sign", "-m", `Join the latest main into ${t.id}`, main);
+    } catch (e) {
+      const conflicts = (await repo.run("diff", "--name-only", "--diff-filter=U", "-z")).split("\0").filter(Boolean);
+      if (conflicts.length === 0) throw e;
+      return conflicts;
+    }
+    const head = await repo.head();
+    await this.#refreshProtected(t, repo, head);
+    db.run(`UPDATE task SET last_commit = ?1, base_commit = ?2, approved_commit = CASE WHEN approved_commit = last_commit THEN ?1 ELSE approved_commit END,
+      accepted_commit = CASE WHEN accepted_commit = last_commit THEN ?1 ELSE accepted_commit END WHERE id = ?3`, head, main, t.id);
+    return undefined;
+  }
+
+  /** The main may have changed a test that is also the Prover's. */
+  async #refreshProtected(t: Task, repo: TaskRepo, head: string): Promise<void> {
+    const { db } = this.#o.core;
+    for (const { path } of db.all<{ path: string }>("SELECT path FROM protected_test WHERE task_id = ?", t.id)) {
+      db.run("UPDATE protected_test SET blob = ? WHERE task_id = ? AND path = ?", await repo.blob(head, path), t.id, path);
+    }
+  }
+
+  async #question(t: Task, repo: TaskRepo, r: MergeRequest): Promise<string> {
+    const files = await repo.changed(t.base_commit!, t.last_commit!);
+    const instructions = files.filter((f) => /(^|\/)(AGENTS|CLAUDE)(\.local)?\.md$|(^|\/)\.(claude|codex)\//i.test(f));
+    return [`Fazer o merge da ${t.id} (${t.title})?`, r.summary, `Risco: ${r.risk}`, `${files.length} ${files.length === 1 ? "arquivo alterado" : "arquivos alterados"}.`,
+      ...(instructions.length ? [`Atenção: muda instruções que os agentes seguem (${instructions.join(", ")}).`] : []),
+      "Para recusar com um motivo, escreva-o na resposta."].join("\n");
+  }
+
+  /** Reads the main from the remote and keeps what depends on it up to date: facts, code map and documents. */
+  fetchMain(project: Project, signal?: AbortSignal): Promise<string> {
+    // Two fetches at once would dispute the same reference.
+    const next = (this.#fetching.get(project.id) ?? Promise.resolve()).then(() => this.#fetchMain(project, signal));
+    this.#fetching.set(project.id, next.catch(() => {}));
+    return next;
+  }
+  async #fetchMain(project: Project, signal?: AbortSignal): Promise<string> {
+    const { core } = this.#o;
+    const ref = `refs/remotes/origin/${project.main_branch}`;
+    await git(project.path, ["fetch", "--quiet", "origin", `+refs/heads/${project.main_branch}:${ref}`], signal);
+    const now = (await git(project.path, ["rev-parse", ref])).trim();
+    const before = mainCommit(core, project.id);
+    if (before === now) return now;
+    this.#maps.delete(project.id);
+    setMain(core, project.id, now, null);
+    if (before) await this.#suspect(project, before, now).catch((e: unknown) => this.#o.onError?.(e));
+    await this.codeMap(project).catch((e: unknown) => this.#o.onError?.(e));
+    return now;
+  }
+
+  /** A document about files that changed, or that names a file that is gone, may be wrong now. */
+  async #suspect(project: Project, before: string, now: string): Promise<void> {
+    const { store } = this.#o;
+    const names = async (...filter: string[]) => (await git(project.path, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", ...filter, before, now])).split("\0").filter(Boolean);
+    const [changed, gone] = [await names(), await names("--diff-filter=D")];
+    for (const d of store.list(project.id)) {
+      if (d.status !== "active" || d.type === "playbook") continue;
+      const scope = JSON.parse(d.scope) as string[];
+      const { body } = store.read(project.id, d.id);
+      const why = changed.find((f) => scope.some((s) => overlaps(f, s))) ?? gone.find((f) => body.includes(f));
+      if (why) store.update(project.id, d.id, { status: "suspect" }, "app", `${why} mudou em ${now.slice(0, 10)}`);
+    }
+  }
+
+  /** From memory, from the file of a previous run, or built again. */
+  async codeMap(project: Project): Promise<CodeMap | undefined> {
+    const commit = mainCommit(this.#o.core, project.id);
+    if (!commit) return undefined;
+    const file = join(this.#o.store.root, "projects", project.id, "code-map.json");
+    let map = this.#maps.get(project.id);
+    if (!map && existsSync(file)) try { map = JSON.parse(readFileSync(file, "utf8")) as CodeMap; } catch { /* built again below */ }
+    if (map?.commit !== commit) {
+      map = await buildCodeMap(project.path, commit);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(map));
+    }
+    this.#maps.set(project.id, map);
+    return map;
+  }
+
+  /** The part of the map for some areas, if the map is ready. */
+  mapExcerpt(projectId: string, areas: string[]): string | undefined {
+    const map = this.#maps.get(projectId);
+    return map && excerpt(map, areas, JSON.parse(getProject(this.#o.core, projectId).test_patterns) as string[]);
   }
 
   /** Runs the commands of the project on a commit. Returns what failed. */
@@ -198,7 +334,7 @@ export class Pipeline {
   // Checks inside the turn of the agent, so a refusal reaches it while it can still act.
 
   /** Refuses the handover when something is not committed or when the role changed what it may not. */
-  async beforeHandover(sessionId: string, taskId: string, kind: "pass" | "call" | "return"): Promise<void> {
+  async beforeHandover(sessionId: string, taskId: string, kind: "pass" | "call" | "return" | "merge"): Promise<void> {
     const { core } = this.#o;
     const { agent, task } = requireHolder(core, sessionId, taskId);
     if (agent.role === "orchestrator" || !task.worktree) return;
@@ -210,6 +346,7 @@ export class Pipeline {
       const proof = core.db.get<{ commit_sha: string }>("SELECT commit_sha FROM proof WHERE task_id = ? AND session_id = ? AND used = 0 ORDER BY id DESC LIMIT 1", taskId, sessionId);
       if (proof && proof.commit_sha !== head) throw new CoreError("PROOF_REQUIRED", `Your proof is for ${proof.commit_sha}, but the branch is at ${head}. Verify it and submit a new proof`);
     }
+    if (agent.role === "guardian" && changed.length) await this.#refreshProtected(task, repo, head);
     const blobs = agent.role === "prover" ? await Promise.all(changed.map(async (f) => [f, await repo.blob(head, f)] as const)) : [];
     core.db.tx(() => {
       requireHolder(core, sessionId, taskId);
@@ -230,7 +367,12 @@ export class Pipeline {
   async #mayChange(role: string, task: Task, repo: TaskRepo, head: string, changed: string[]): Promise<void> {
     const { core } = this.#o;
     if (changed.length === 0) return;
-    if (role === "guardian") throw new CoreError("NOT_ALLOWED", `Your role does not change files here. Undo it with new commits: ${short(changed)}`);
+    if (role === "guardian") {
+      // Only to join the main. The result is new code, so it needs the validations, and the Prover in the proven route.
+      const main = mainCommit(core, task.project_id);
+      if (task.phase === "merge" && main && !(await repo.isAncestor(main, task.last_commit!)) && (await repo.isAncestor(main, head))) return void core.db.run("UPDATE task SET base_commit = ? WHERE id = ?", main, task.id);
+      throw new CoreError("NOT_ALLOWED", `Your role does not change files here. Undo it with new commits, or pass the baton to the Executor: ${short(changed)}`);
+    }
     if (role === "prover") {
       const tests = JSON.parse(getProject(core, task.project_id).test_patterns) as string[];
       const others = changed.filter((f) => !tests.some((p) => overlaps(f, p)));

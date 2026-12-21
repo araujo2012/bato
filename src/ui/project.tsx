@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { HumanRequest } from "../api.ts";
 import type { Account, Priority, Project } from "../core/types.ts";
 import { api, useAction, useData } from "./bridge.ts";
-import { ACTIVITY, GATE, lines, OBSTACLE, PRIORITY, STATE } from "./labels.ts";
+import { ACTIVITY, GATE, lines, MODE, OBSTACLE, PRIORITY, STATE } from "./labels.ts";
 import type { Page } from "./main.tsx";
 import { Checks, Empty, Field, Problem, Tag, tone } from "./parts.tsx";
 import { Requests } from "./requests.tsx";
@@ -34,7 +34,18 @@ export function ProjectPage({ project, accounts, requests, go }: { project: Proj
         <Tag tone={tone(t.state)}>{STATE[t.state]}</Tag>
       </button></li>)}</ul>
     </section>
+    <Main project={project.id} />
   </>;
+}
+
+function Main({ project }: { project: string }) {
+  const { data } = useData(() => api.mainState(project), [project]);
+  const action = useAction();
+  return <section>
+    <div className="row spread"><h2>Main</h2><button disabled={action.busy} onClick={() => void action.run(() => api.checkMain(project))}>{action.busy ? "Conferindo…" : "Conferir agora"}</button></div>
+    <Problem text={action.error} />
+    <pre className="text">{data?.replace(/^### /gm, "")}</pre>
+  </section>;
 }
 
 function Setup({ project, accounts, go }: { project: Project; accounts: Account[]; go: (p: Page) => void }) {
@@ -51,11 +62,12 @@ function Setup({ project, accounts, go }: { project: Project; accounts: Account[
 
 function Settings({ project, onDone }: { project: Project; onDone: () => void }) {
   const [v, set] = useState({ priority: project.priority, max: project.max_parallel, commands: (JSON.parse(project.validation_commands) as string[]).join("\n"), stack: (JSON.parse(project.stack) as string[]).join(", "),
-    prepare: project.prepare_command, tests: (JSON.parse(project.test_patterns) as string[]).join("\n"), sandbox: project.sandbox_commands === 1 });
+    prepare: project.prepare_command, tests: (JSON.parse(project.test_patterns) as string[]).join("\n"), sandbox: project.sandbox_commands === 1, mode: project.guardian_mode });
   const action = useAction();
-  const save = () => action.run(() => api.updateProject(project.id, { priority: v.priority, maxParallel: v.max, validationCommands: lines(v.commands), stack: v.stack.split(",").map((s) => s.trim()).filter(Boolean), prepareCommand: v.prepare, testPatterns: lines(v.tests), sandboxCommands: v.sandbox })).then((ok) => { if (ok) onDone(); });
+  const save = () => action.run(() => api.updateProject(project.id, { priority: v.priority, maxParallel: v.max, validationCommands: lines(v.commands), stack: v.stack.split(",").map((s) => s.trim()).filter(Boolean), prepareCommand: v.prepare, testPatterns: lines(v.tests), sandboxCommands: v.sandbox, guardianMode: v.mode })).then((ok) => { if (ok) onDone(); });
   return <form className="card" onSubmit={(e) => { e.preventDefault(); void save(); }}>
     <Field label="Prioridade"><select value={v.priority} onChange={(e) => set({ ...v, priority: e.target.value as Priority })}>{Object.entries(PRIORITY).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></Field>
+    <Field label="Quem aprova os merges"><select value={v.mode} onChange={(e) => set({ ...v, mode: e.target.value as Project["guardian_mode"] })}>{Object.entries(MODE).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></Field>
     <Field label="Tasks em paralelo"><input type="number" min={1} max={20} value={v.max} onChange={(e) => set({ ...v, max: Number(e.target.value) })} /></Field>
     <Field label="Comando de preparação" hint="Roda uma vez na pasta de cada task, como npm ci"><input value={v.prepare} onChange={(e) => set({ ...v, prepare: e.target.value })} /></Field>
     <Field label="Comandos de validação" hint="Um por linha, como npm test"><textarea rows={3} value={v.commands} onChange={(e) => set({ ...v, commands: e.target.value })} /></Field>

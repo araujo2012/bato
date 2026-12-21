@@ -93,6 +93,8 @@ const describe = (from: string, b: Baton): string =>
   [`Baton from ${from}.`, `Reason: ${b.reason}`, `Done so far: ${b.done_so_far}`, `Expected: ${b.expected}`,
     ...(b.files?.length ? [`Files: ${b.files.join(", ")}`] : []), ...(b.evidence ? [`Evidence: ${b.evidence}`] : [])].join("\n");
 
+const proofOf = (c: Core, taskId: string): string => latestProof(c, taskId)!.commit_sha;
+
 function latestProof(c: Core, taskId: string) {
   return c.db.get<{ approved: number; commit_sha: string; session_id: string; used: number }>(
     "SELECT * FROM proof WHERE task_id = ? ORDER BY id DESC LIMIT 1", taskId);
@@ -135,6 +137,7 @@ export function passBaton(c: Core, sessionId: string, taskId: string, toAgentId:
     if (limit) return limit;
     c.db.run("UPDATE proof SET used = 1 WHERE task_id = ?", taskId);
     c.db.run("UPDATE task SET phase = ?, state = ? WHERE id = ?", phase, stateOf(phase), taskId);
+    if (task.phase === "verify") c.db.run("UPDATE task SET approved_commit = ? WHERE id = ?", phase === "merge" ? proofOf(c, taskId) : null, taskId);
     release(c, sessionId, "finished");
     setGate(c, task, phase === "verify" || phase === "merge" ? "deliver" : "check", sessionId);
     if (task.phase === "verify" && phase === "implement") return afterRejection(c, task, sessionId, toAgentId, baton, describe(agent.name, baton));
@@ -241,7 +244,7 @@ export function askHuman(c: Core, sessionId: string, taskId: string, question: s
 /** The user answers. By default the same session continues; `toAgentId` hands the same step to another agent of that role. */
 export function answerHuman(c: Core, requestId: number, answer: string, toAgentId?: string): void {
   c.db.tx(() => {
-    const request = c.db.get<{ task_id: string | null; project_id: string | null; answered_at: number | null }>("SELECT * FROM human_request WHERE id = ?", requestId);
+    const request = c.db.get<{ task_id: string | null; project_id: string | null; answered_at: number | null; kind: string }>("SELECT * FROM human_request WHERE id = ?", requestId);
     if (!request) throw new CoreError("NOT_FOUND", `Request ${requestId} not found`);
     if (request.answered_at !== null) throw new CoreError("WRONG_STATE", "This request was already answered");
     c.db.run("UPDATE human_request SET answer = ?, answered_at = ? WHERE id = ?", answer, c.now(), requestId);
@@ -251,6 +254,11 @@ export function answerHuman(c: Core, requestId: number, answer: string, toAgentI
     c.db.run("UPDATE task SET state = state_before_block, state_before_block = NULL, handoffs = 0, recoveries = 0 WHERE id = ?", task.id);
     if (task.gate && !toAgentId) { // the app tries its step again
       c.db.run("UPDATE task SET holder_kind = 'session' WHERE id = ?", task.id);
+      if (request.kind === "merge_approval" && answer !== ACCEPT) {
+        openGate(c, task.project_id, task.id);
+        return give(c, task, task.holder_session, "from_human", null, { answer }, `The user did not accept the merge and answered: ${answer}`);
+      }
+      if (request.kind === "merge_approval") c.db.run("UPDATE task SET accepted_commit = last_commit WHERE id = ?", task.id);
       return record(c, task.id, "from_human", null, task.holder_session, { answer });
     }
     // If the Orchestrator had it, the step to hand over is the one it was recovering.
@@ -308,7 +316,43 @@ export function submitProof(c: Core, sessionId: string, taskId: string, proof: {
   });
 }
 
-/** Called by the app after GitHub confirmed the merge of `commit`. */
+export interface MergeRequest { summary: string; risk: string; needs_user: boolean }
+
+/** The Guardian decided to merge. The app does the rest, and brings the baton back if something stops it. */
+export function requestMerge(c: Core, sessionId: string, taskId: string, r: MergeRequest): void {
+  c.db.tx(() => {
+    const { agent, task } = requireHolder(c, sessionId, taskId);
+    if (agent.role !== "guardian" || task.phase !== "merge" || topFrame(c, taskId)) throw new CoreError("NOT_ALLOWED", "Only the Guardian, in the merge step, asks for a merge");
+    if (!c.gates || !task.worktree) throw new CoreError("WRONG_STATE", "This task has no branch to merge");
+    if (task.route === "proven" && task.approved_commit !== task.last_commit) {
+      throw new CoreError("PROOF_REQUIRED", `The Prover approved ${task.approved_commit}, and the branch is at ${task.last_commit}. Pass the baton to the Prover`);
+    }
+    c.db.run("UPDATE task SET merge_request = ? WHERE id = ?", JSON.stringify(r), taskId);
+    release(c, sessionId, "waiting_baton");
+    setGate(c, task, "merge", sessionId);
+  });
+}
+
+/** Asks the user to accept the merge of what the branch has now. */
+export function askForMerge(c: Core, projectId: string, taskId: string, question: string): void {
+  c.db.tx(() => {
+    const task = getTask(c, projectId, taskId);
+    if (task.gate === "merge" && task.state === "awaiting_merge") blockTask(c, task, "merge_approval", question, [ACCEPT, "Recusar"]);
+  });
+}
+export const ACCEPT = "Aprovar";
+
+/** The merge of `commit` happened, as `merged`. The rules are checked again: this is the last door. */
+export function finishMerge(c: Core, projectId: string, taskId: string, commit: string, merged: string): void {
+  c.db.tx(() => {
+    const task = getTask(c, projectId, taskId);
+    if (task.gate !== "merge") throw new CoreError("WRONG_STATE", `${taskId} is not being merged`);
+    c.db.run("UPDATE task SET merged_commit = ?, merged_at = ?, last_commit = ? WHERE id = ?", merged, c.now(), commit, taskId);
+    finish(c, task, "done");
+  });
+}
+
+/** Ends a task whose merge happened outside the app. Used when the app has no steps of its own. */
 export function completeMerge(c: Core, sessionId: string, taskId: string, commit: string): void {
   c.db.tx(() => {
     const { agent, task } = requireHolder(c, sessionId, taskId);
@@ -317,7 +361,7 @@ export function completeMerge(c: Core, sessionId: string, taskId: string, commit
       const proof = latestProof(c, taskId);
       if (!proof?.approved || proof.commit_sha !== commit) throw new CoreError("PROOF_REQUIRED", `The Prover has not approved commit ${commit}`);
     }
-    c.db.run("UPDATE task SET merged_commit = ? WHERE id = ?", commit, taskId);
+    c.db.run("UPDATE task SET merged_commit = ?, merged_at = ? WHERE id = ?", commit, c.now(), taskId);
     finish(c, task, "done");
   });
 }

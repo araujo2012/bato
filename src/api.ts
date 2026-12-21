@@ -10,6 +10,7 @@ import { addAccount, addAgent, addProject, confirmTask, createTask, getAccount, 
 import { freeGlobalSlots, globalMax, obstacles, startTask } from "./core/scheduling.ts";
 import type { Account, Agent, Priority, Project, Route, Session, Task } from "./core/types.ts";
 import { type Contract, type DocType, slug } from "./docs/format.ts";
+import { mainState } from "./docs/main-state.ts";
 import { type Decision, pendingProposals, resolveProposal } from "./docs/proposals.ts";
 import { GLOBAL } from "./docs/store.ts";
 import type { LiveLog } from "./live.ts";
@@ -64,13 +65,13 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
       db.run("UPDATE project SET remote = ?, main_branch = ? WHERE id = ?", remote || null, main, id);
       return id;
     },
-    updateProject(id: string, p: { priority: Priority; maxParallel: number; validationCommands: string[]; stack: string[]; prepareCommand: string; testPatterns: string[]; sandboxCommands: boolean }) {
+    updateProject(id: string, p: { priority: Priority; maxParallel: number; validationCommands: string[]; stack: string[]; prepareCommand: string; testPatterns: string[]; sandboxCommands: boolean; guardianMode: Project["guardian_mode"] }) {
       getProject(core, id);
       for (const command of [...p.validationCommands, ...(p.prepareCommand.trim() ? [p.prepareCommand] : [])]) parseCommand(command);
       const patterns = p.testPatterns.map(normalizePattern);
-      db.run("UPDATE project SET priority = ?, max_parallel = ?, validation_commands = ?, stack = ?, prepare_command = ?, test_patterns = ?, sandbox_commands = ? WHERE id = ?",
+      db.run("UPDATE project SET priority = ?, max_parallel = ?, validation_commands = ?, stack = ?, prepare_command = ?, test_patterns = ?, sandbox_commands = ?, guardian_mode = ? WHERE id = ?",
         p.priority, p.maxParallel, JSON.stringify(p.validationCommands), JSON.stringify(p.stack.map((s) => s.toLowerCase())),
-        p.prepareCommand.trim(), JSON.stringify(patterns), p.sandboxCommands ? 1 : 0, id);
+        p.prepareCommand.trim(), JSON.stringify(patterns), p.sandboxCommands ? 1 : 0, p.guardianMode, id);
       engine.pump();
     },
 
@@ -115,6 +116,12 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
       const project = getProject(core, projectId);
       const has = new Set(db.all<{ role: string }>("SELECT a.role FROM agent a JOIN project_agent p ON p.agent_id = a.id WHERE p.project_id = ?", projectId).map((r) => r.role));
       for (const role of ROLES) if (!has.has(role)) addAgent(core, { id: freeId("agent", `${project.id}-${role}`), name: ROLE_NAMES[role]!, role, accountId, projects: [projectId] });
+    },
+
+    /** What the app and the Guardian know about the main, as the agents read it. */
+    mainState: (projectId: string) => mainState(core, getProject(core, projectId).id),
+    async checkMain(projectId: string) {
+      await app.pipeline?.fetchMain(getProject(core, projectId));
     },
 
     tasks: (projectId: string) => db.all<Task>("SELECT * FROM task WHERE project_id = ? ORDER BY seq DESC", projectId).map((t) => ({
@@ -182,7 +189,7 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
 }
 
 /** These only read, so the window does not need a refresh after them. */
-export const READS: ReadonlySet<string> = new Set<keyof Api>(["overview", "agents", "tasks", "task", "diff", "live", "docs", "doc", "proposals"]);
+export const READS: ReadonlySet<string> = new Set<keyof Api>(["overview", "agents", "mainState", "tasks", "task", "diff", "live", "docs", "doc", "proposals"]);
 
 export type Api = ReturnType<typeof createApi>;
 export type Remote = { [K in keyof Api]: (...args: Parameters<Api[K]>) => Promise<Awaited<ReturnType<Api[K]>>> };
