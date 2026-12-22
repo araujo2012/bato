@@ -10,6 +10,7 @@ import type { Baton, Core } from "../core/types.ts";
 import { areasOf, logAccess, readDoc, readerOf, searchDocs, updateJournal, viewTask, visible } from "../docs/access.ts";
 import { mainState, updateMainNotes } from "../docs/main-state.ts";
 import { accessOf } from "../docs/matrix.ts";
+import { curatorResolve, writeDoc } from "../docs/curator.ts";
 import { proposeDoc } from "../docs/proposals.ts";
 import type { DocStore } from "../docs/store.ts";
 import type { Pipeline } from "../git/pipeline.ts";
@@ -167,14 +168,34 @@ export const TOOLS: Record<string, Tool> = {
     },
   }),
   take_baton: tool({
-    description: "Takes the baton of a stuck task. If refused, the agent is working: do not insist.", roles: ["orchestrator"], input: { task_id },
-    run: async ({ engine }, s, a) => ((await engine.takeBaton(s, a.task_id)).status === "delivered" ? "You have the baton." : "Too many recoveries: the task went to the user."),
+    description: "Takes the baton of a stuck task. If refused, the agent is working: do not insist.", roles: ["orchestrator"],
+    input: { task_id, reason: z.string().min(1).describe("Why you think it is stuck") },
+    run: async ({ core, engine }, s, a) => {
+      const r = await engine.takeBaton(s, a.task_id);
+      decided(core, s, a.task_id, "take", a.reason);
+      return r.status === "delivered" ? "You have the baton." : "Too many recoveries: the task went to the user.";
+    },
   }),
   assign_task: tool({
     description: "Gives a recovered task back to an agent. Use fresh for a clean session.", roles: ["orchestrator"], input: { task_id, to_agent: z.string(), fresh: z.boolean().optional(), ...batonShape },
-    run: ({ core }, s, a) => { assignTask(core, s, a.task_id, a.to_agent, batonOf(a as Baton), a.fresh ?? false); return "Assigned."; },
+    run: ({ core }, s, a) => { assignTask(core, s, a.task_id, a.to_agent, batonOf(a as Baton), a.fresh ?? false); decided(core, s, a.task_id, `assign:${a.to_agent}${a.fresh ? ":fresh" : ""}`, a.reason); return "Assigned."; },
+  }),
+  resolve_proposal: tool({
+    description: "Decides one proposal, with a reason of one sentence. merge and replace take the whole new body of doc_id.", roles: ["curator"],
+    input: { proposal_id: z.number().int(), decision: z.enum(["create", "merge", "replace", "reject", "promote", "suggest_task", "ask_human"]), doc_id: z.string().optional(), summary: z.string().optional(), body: z.string().optional(), reason: z.string().min(1) },
+    run: ({ core, store }, s, a) => curatorResolve(core, store, s, a),
+  }),
+  write_doc: tool({
+    description: "Creates, updates, confirms (still true in the main) or removes a document of the project.", roles: ["curator"],
+    input: { action: z.enum(["create", "update", "confirm", "remove"]), id: z.string().optional(), type: z.enum(["project", "rule", "decision", "module", "lesson", "playbook"]).optional(), role: z.string().optional(), summary: z.string().optional(), body: z.string().optional(), scope: z.array(z.string()).optional(), reason: z.string().min(1) },
+    run: ({ core, store }, s, a) => writeDoc(core, store, s, a),
   }),
 };
+
+/** The user sees why the Orchestrator did each thing. */
+function decided(c: Core, sessionId: string, taskId: string, decision: string, reason: string): void {
+  c.db.run("INSERT INTO orchestrator_decision (project_id, task_id, decision, reason, at) VALUES (?, ?, ?, ?, ?)", readerOf(c, sessionId).session.project_id, taskId, decision, reason, c.now());
+}
 
 const BUILT_IN = new Set(["interlocutor", "orchestrator", "executor", "prover", "guardian", "curator"]);
 export const toolsFor = (role: string): [string, Tool][] =>

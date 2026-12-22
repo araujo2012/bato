@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { HumanRequest } from "../api.ts";
 import type { Account, Priority, Project } from "../core/types.ts";
 import { api, useAction, useData } from "./bridge.ts";
-import { ACTIVITY, GATE, lines, MODE, OBSTACLE, PRIORITY, STATE } from "./labels.ts";
+import { ACTIVITY, DECISION, GATE, lines, MODE, OBSTACLE, PRIORITY, STATE, time } from "./labels.ts";
 import type { Page } from "./main.tsx";
 import { Checks, Empty, Field, Problem, Tag, tone } from "./parts.tsx";
 import { Requests } from "./requests.tsx";
@@ -34,8 +34,21 @@ export function ProjectPage({ project, accounts, requests, go }: { project: Proj
         <Tag tone={tone(t.state)}>{STATE[t.state]}</Tag>
       </button></li>)}</ul>
     </section>
+    <Orchestrator project={project.id} />
     <Main project={project.id} />
   </>;
+}
+
+/** Why the Orchestrator did what it did. */
+function Orchestrator({ project }: { project: string }) {
+  const { data } = useData(() => api.decisions(project), [project]);
+  const action = useAction();
+  return <section>
+    <div className="row spread"><h2>Orquestrador</h2><button disabled={action.busy} onClick={() => void action.run(() => api.wakeOrchestrator(project))}>Revisar o projeto agora</button></div>
+    <Problem text={action.error} />
+    {data?.length === 0 && <Empty>Ele age quando algo muda: uma task fica pronta, termina ou para.</Empty>}
+    <ul className="plain">{data?.map((d) => <li key={d.id}><span className="muted">{time(d.at)}</span> {d.task_id} {DECISION[d.decision.split(":")[0]!] ?? d.decision}: {d.reason}</li>)}</ul>
+  </section>;
 }
 
 function Main({ project }: { project: string }) {
