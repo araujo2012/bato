@@ -8,7 +8,7 @@ import type { Agent, Core, Project, Route, Session } from "./types.ts";
 // Slots. Only active turns count, so an agent that waits for another never keeps a slot from it.
 
 /** Outside the limits of simultaneous tasks. They still count in the limit of their account, except the Orchestrator. */
-const NOT_A_TASK_SLOT = "('orchestrator','curator')";
+const NOT_A_TASK_SLOT = "('orchestrator','curator','interlocutor')";
 const RANK = "CASE p.priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 WHEN 'low' THEN 2 ELSE 3 END";
 
 const count = (c: Core, where: string, ...params: string[]): number =>
@@ -36,7 +36,7 @@ function slotObstacles(c: Core, project: Project, agent: Agent): Obstacle[] {
   if (account.status !== "ok") out.push("account_unavailable");
   if (agent.role === "orchestrator") return out;
   if (count(c, "a.account_id = ? AND a.role <> 'orchestrator'", account.id) >= account.max_sessions) out.push("no_account_slot");
-  if (agent.role === "curator") return out;
+  if (agent.role === "curator" || agent.role === "interlocutor") return out; // the user should not wait for a task to end
   if (freeGlobalSlots(c) === 0) out.push("no_global_slot");
   if (freeProjectSlots(c, project) === 0) out.push("no_project_slot");
   return out;

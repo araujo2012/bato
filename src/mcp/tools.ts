@@ -10,6 +10,7 @@ import type { Baton, Core } from "../core/types.ts";
 import { areasOf, logAccess, readDoc, readerOf, searchDocs, updateJournal, viewTask, visible } from "../docs/access.ts";
 import { mainState, updateMainNotes } from "../docs/main-state.ts";
 import { accessOf } from "../docs/matrix.ts";
+import { createTasks, replyUser, updateDraft } from "../chat.ts";
 import { curatorResolve, writeDoc } from "../docs/curator.ts";
 import { proposeDoc } from "../docs/proposals.ts";
 import type { DocStore } from "../docs/store.ts";
@@ -179,6 +180,28 @@ export const TOOLS: Record<string, Tool> = {
   assign_task: tool({
     description: "Gives a recovered task back to an agent. Use fresh for a clean session.", roles: ["orchestrator"], input: { task_id, to_agent: z.string(), fresh: z.boolean().optional(), ...batonShape },
     run: ({ core }, s, a) => { assignTask(core, s, a.task_id, a.to_agent, batonOf(a as Baton), a.fresh ?? false); decided(core, s, a.task_id, `assign:${a.to_agent}${a.fresh ? ":fresh" : ""}`, a.reason); return "Assigned."; },
+  }),
+  reply_user: tool({
+    description: "Writes to the user, in Portuguese. It is the only way the user reads you.", roles: ["interlocutor"], input: { text: z.string().min(1) },
+    run: ({ core }, s, a) => { replyUser(core, s, a.text); return "Sent. If you are waiting for the user, end your turn."; },
+  }),
+  create_tasks: tool({
+    description: "Creates the tasks of a plan as drafts. They only start after the user confirms the plan. depends_on lists keys of earlier tasks in this call, or existing task ids.", roles: ["interlocutor"],
+    input: { tasks: z.array(z.object({
+      key: z.string().min(1), title: z.string().min(1), areas: z.array(z.string()).min(1).describe("Expected paths, such as src/auth/**"),
+      depends_on: z.array(z.string()).optional(), priority: z.number().int().optional(),
+      contract: z.object({ objective: z.string().min(1), why: z.string().min(1), criteria: z.array(z.string().min(1)).min(1).describe("Each one provable true or false"), limits: z.array(z.string()).optional(), assumptions: z.array(z.string()).optional() }),
+    })).min(1) },
+    run: ({ core, store }, s, a) => createTasks(core, store, s, a.tasks.map((t) => ({ ...t, contract: { objective: t.contract.objective, why: t.contract.why, criteria: t.contract.criteria, limits: t.contract.limits ?? [], assumptions: t.contract.assumptions ?? [] } }))),
+  }),
+  update_draft: tool({
+    description: "Changes or cancels a draft of this conversation, before the user confirms it. A contract is replaced whole.", roles: ["interlocutor"],
+    input: { task_id, title: z.string().optional(), areas: z.array(z.string()).optional(), cancel: z.boolean().optional(),
+      contract: z.object({ objective: z.string().min(1), why: z.string().min(1), criteria: z.array(z.string().min(1)).min(1), limits: z.array(z.string()).optional(), assumptions: z.array(z.string()).optional() }).optional() },
+    run: ({ core, store }, s, a) => {
+      updateDraft(core, store, s, a.task_id, { title: a.title, areas: a.areas, cancel: a.cancel, contract: a.contract && { ...a.contract, limits: a.contract.limits ?? [], assumptions: a.contract.assumptions ?? [] } });
+      return "Saved.";
+    },
   }),
   resolve_proposal: tool({
     description: "Decides one proposal, with a reason of one sentence. merge and replace take the whole new body of doc_id.", roles: ["curator"],
