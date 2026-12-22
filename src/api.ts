@@ -11,7 +11,7 @@ import { halted } from "./core/controls.ts";
 import { freeGlobalSlots, globalMax, obstacles, starving, startTask } from "./core/scheduling.ts";
 import type { Account, Agent, Priority, Project, Route, Session, Task } from "./core/types.ts";
 import { type Contract, type DocType, slug } from "./docs/format.ts";
-import { confirmPlan, currentConversation, messages, newConversation, planOf, say } from "./chat.ts";
+import { allowProject, confirmPlan, currentConversation, messages, newConversation, planOf, projectsOf, say } from "./chat.ts";
 import { mainState } from "./docs/main-state.ts";
 import { type Decision, resolveProposal, userProposals } from "./docs/proposals.ts";
 import { GLOBAL } from "./docs/store.ts";
@@ -138,10 +138,13 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
     /** The current conversation with the Interlocutor, and the plan it made. */
     chat(projectId: string) {
       const conv = currentConversation(core, getProject(core, projectId).id);
-      if (!conv) return { conversation: null, messages: [], plan: [], working: false };
+      const others = db.all<{ id: string; name: string }>("SELECT id, name FROM project WHERE id <> ? ORDER BY name", projectId);
+      if (!conv) return { conversation: null, messages: [], plan: [], working: false, allowed: [] as string[], others };
       const s = conv.session_id ? getSession(core, conv.session_id) : undefined;
-      return { conversation: conv.id, messages: messages(core, conv.id), plan: planOf(core, conv.id), working: !s || s.turn_active === 1 || s.activity === "queued" };
+      return { conversation: conv.id, messages: messages(core, conv.id), plan: planOf(core, conv.id), working: !s || s.turn_active === 1 || s.activity === "queued", allowed: projectsOf(core, conv).slice(1), others };
     },
+    /** The user lets the conversation of this project create tasks in another one too. */
+    allowProject: (projectId: string, otherId: string) => allowProject(core, projectId, otherId),
     async say(projectId: string, text: string) {
       const project = getProject(core, projectId);
       const cwd = currentConversation(core, projectId)?.session_id || !app.pipeline ? undefined : await app.pipeline.mainCheckout(project).catch(() => undefined);

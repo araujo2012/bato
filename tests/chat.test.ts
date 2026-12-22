@@ -1,5 +1,8 @@
 import { expect, test } from "vitest";
 import { createApi } from "../src/api.ts";
+import { graph } from "../src/coordinator.ts";
+import { addAgent, addProject, createTask, getProject, getTask } from "../src/core/projects.ts";
+import { obstacles } from "../src/core/scheduling.ts";
 import { world } from "./app-world.ts";
 
 const contract = (objective: string) => ({ objective, why: "Os clientes pedem", criteria: ["O arquivo abre no Excel com acentos"], assumptions: ["Separador ;"] });
@@ -68,4 +71,39 @@ test("only the Interlocutor talks and plans, and a new conversation starts clean
   await api.say("p", "outra ideia");
   expect(w.last("interlocutor").sessionId).not.toBe(s);
   expect(() => api.confirmPlan("p", api.chat("p").conversation!)).toThrow(/rascunhos/);
+});
+
+test("with the user's leave, one conversation plans tasks in two projects, and each project starts its own", async () => {
+  const w = await world();
+  const api = createApi(w.app, { read: () => [] } as never, async () => "ok");
+  addProject(w.c, { id: "app", name: "Aplicativo", path: w.app.dataDir });
+  addProject(w.c, { id: "z", name: "z", path: w.app.dataDir });
+  for (const role of ["orchestrator", "executor", "guardian"]) addAgent(w.c, { id: `app-${role}`, name: role, role, accountId: "acc", projects: ["app"] });
+  const foreign = createTask(w.c, { projectId: "z", title: "z", areas: ["z/**"] });
+  await api.say("p", "A API nova e a tela do aplicativo que a usa");
+  const s = w.last("interlocutor").sessionId;
+  const draft = (key: string, project?: string, depends_on?: string[]) => ({ key, ...(project ? { project } : {}), title: key, areas: [`src/${key}/**`], ...(depends_on ? { depends_on } : {}), contract: contract(`GET /pedidos para ${key}`) });
+  expect((await w.call(s, "create_tasks", { tasks: [draft("screen", "app")] })).text).toMatch(/^NOT_ALLOWED/);
+  w.end(s);
+
+  api.allowProject("p", "app");
+  expect(api.chat("p").allowed).toEqual(["app"]);
+  await api.say("p", "Pode criar no aplicativo");
+  expect(w.last("interlocutor").prompt).toMatch(/Autorizei esta conversa a criar tasks também no projeto Aplicativo[\s\S]*### Outros projetos desta conversa\n### Grafo de Aplicativo/);
+  expect((await w.call(s, "create_tasks", { tasks: [draft("x", undefined, [foreign])] })).text).toMatch(/^NOT_FOUND/); // a project it was not given
+  const ids = JSON.parse(await w.ok(s, "create_tasks", { tasks: [draft("api"), draft("screen", "app", ["api"])] })) as Record<string, string>;
+  await w.ok(s, "update_draft", { task_id: ids["screen"], title: "Tela de pedidos" });
+  w.end(s);
+  expect(w.app.store.readTaskFile("app", ids["screen"]!, "contract.md")).toMatch(/Tela de pedidos[\s\S]*GET \/pedidos/);
+  expect(api.chat("p").plan.map((t) => [t.id, t.project_id])).toEqual([[ids["api"], "p"], [ids["screen"], "app"]]);
+
+  expect(api.confirmPlan("p", api.chat("p").conversation!)).toEqual([ids["api"], ids["screen"]]);
+  w.settle();
+  expect(getTask(w.c, "app", ids["screen"]!).state).toBe("ready");
+  expect(obstacles(w.c, "app", ids["screen"]!)).toContain("dependency_pending");
+  expect(graph(w.c, getProject(w.c, "app"))).toContain(`depende de ${ids["api"]} (ready, no projeto p)`);
+  await w.start(w.last("orchestrator").sessionId, ids["api"]!);
+  w.settle();
+  await w.finish(ids["api"]!);
+  expect(w.turns("orchestrator").filter((t) => t.agent.id === "app-orchestrator").at(-1)!.prompt).toContain(`${ids["screen"]} pode começar`);
 });
