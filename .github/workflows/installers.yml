@@ -1,0 +1,42 @@
+name: installers
+# Builds the installers by hand, or for a version tag. Not signed yet: macOS and Windows warn when opening them.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  # Also when the packaging itself changes, to see that it still builds on both systems.
+  pull_request:
+    paths: [package.json, package-lock.json, build.ts, .github/workflows/installers.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: --mac --arm64 --x64
+          - os: windows-latest
+            target: --win --x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist -- ${{ matrix.target }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bato-${{ runner.os }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+          if-no-files-found: error

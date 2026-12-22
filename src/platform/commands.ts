@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cliEnv, endTree, locate } from "./processes.ts";
 
 /** Splits a command written by the user into program and arguments. Refuses what only a shell understands, instead of guessing. */
@@ -58,8 +59,11 @@ export const runCommand: CommandRunner = async (command, o) => {
       network: { allowedDomains: PACKAGE_DOMAINS, deniedDomains: [], allowLocalBinding: true },
       filesystem: { denyRead: [...SECRET_FOLDERS, ...o.deny], allowRead: [], allowWrite: [o.cwd, tmpdir(), "/tmp", "/private/tmp", ...o.write], denyWrite: [settings] },
     }));
-    const cli = createRequire(import.meta.url).resolve("@anthropic-ai/sandbox-runtime").replace(/index\.js$/, "cli.js").replace("app.asar", "app.asar.unpacked");
-    run = { file: process.execPath, args: [cli, "--settings", settings, "--", program, ...args], verbatim: false };
+    const unpacked = (p: string) => p.replace(`app.asar${sep}`, `app.asar.unpacked${sep}`);
+    const cli = unpacked(createRequire(import.meta.url).resolve("@anthropic-ai/sandbox-runtime").replace(/index\.js$/, "cli.js"));
+    // Next to this module: src/platform in development, dist/main in the app.
+    const entry = unpacked(join(dirname(fileURLToPath(import.meta.url)), "srt.mjs"));
+    run = { file: process.execPath, args: [entry, cli, "--settings", settings, "--", program, ...args], verbatim: false };
     env = { ...env, ELECTRON_RUN_AS_NODE: "1" };
   }
   try {
