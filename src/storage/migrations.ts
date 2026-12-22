@@ -351,5 +351,17 @@ CREATE TABLE conversation_access (
   project_id TEXT NOT NULL REFERENCES project(id),
   PRIMARY KEY (conversation_id, project_id)
 ) STRICT;
+-- What no other table keeps, for the metrics: the use of each turn, alarms, crashes and conflicts.
+CREATE TABLE metric_event (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT REFERENCES task(id),
+  session_id TEXT REFERENCES session(id),
+  agent_id TEXT REFERENCES agent(id),
+  kind TEXT NOT NULL,
+  value TEXT,
+  at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX metric_by_project ON metric_event(project_id, kind);
 `,
 ];

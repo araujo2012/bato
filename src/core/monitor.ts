@@ -1,3 +1,4 @@
+import { note } from "./metrics.ts";
 import { emit, getAccount, getSession } from "./projects.ts";
 import type { AgentEvent, Probe } from "./ports.ts";
 import { agentOf, blockTask, closeTurn, enqueue, holdsBaton, notifyHuman, RESUMABLE_PROMPT } from "./sessions.ts";
@@ -11,8 +12,10 @@ export function handleEvent(c: Core, e: AgentEvent): void {
   c.db.tx(() => {
     const s = getSession(c, e.sessionId);
     if (!s.turn_active || s.turn_no !== e.turn) return; // about a turn that is already over
-    const signal = (activity: string, commandSince: number | null) =>
+    const signal = (activity: string, commandSince: number | null) => {
+      if (s.activity === "stalled") note(c, s, "stalled_false"); // it was only quiet
       c.db.run("UPDATE session SET activity = ?, command_since = ?, last_signal_at = ? WHERE id = ?", activity, commandSince, c.now(), s.id);
+    };
     switch (e.type) {
       case "started":
         c.db.run("UPDATE session SET cli_session_id = ? WHERE id = ?", e.cliSessionId, s.id);
@@ -26,7 +29,10 @@ export function handleEvent(c: Core, e: AgentEvent): void {
         // A command that prints is still the same command.
         return void (s.command_since === null ? signal("working", null) : signal("running_command", s.command_since));
       case "turn_ended":
-        if (e.usage !== undefined) c.db.run("UPDATE session SET usage = ? WHERE id = ?", JSON.stringify(e.usage), s.id);
+        if (e.usage !== undefined) {
+          c.db.run("UPDATE session SET usage = ? WHERE id = ?", JSON.stringify(e.usage), s.id);
+          note(c, s, "usage", e.usage);
+        }
         return endTurn(c, s);
       case "exited":
         return crash(c, s);
@@ -52,7 +58,7 @@ export function endTurn(c: Core, s: Session): void {
 export function crash(c: Core, s: Session): void {
   if (s.after_turn) return closeTurn(c, s, s.after_turn);
   closeTurn(c, s, "crashed");
-  if (!s.interrupting) abandon(c, s, "session_crashed");
+  if (!s.interrupting) { note(c, s, "crashed"); abandon(c, s, "session_crashed"); }
 }
 
 /** Someone has to act on the tasks this session holds: the Orchestrator, or the user if it was the Orchestrator itself. */
@@ -96,11 +102,13 @@ export function tick(c: Core, probe?: Probe): void {
       const quiet = s.command_since !== null ? c.now() - s.command_since > s.command_timeout_ms : c.now() - last > s.stalled_after_ms;
       if (quiet && s.activity !== "stalled") {
         c.db.run("UPDATE session SET activity = 'stalled' WHERE id = ?", s.id);
+        note(c, s, "stalled");
         if (s.after_turn) continue;
         // Nobody recovers the Orchestrator itself, so the user is told.
         if (agentOf(c, s).role === "orchestrator") notifyHuman(c, { projectId: s.project_id, kind: "orchestrator_stalled", question: "O Orquestrador está sem atividade há algum tempo." });
         else emit(c, s.project_id, "session_stalled", s.task_id);
       } else if (!quiet && s.activity === "stalled") {
+        note(c, s, "stalled_false");
         c.db.run("UPDATE session SET activity = ? WHERE id = ?", s.command_since !== null ? "running_command" : "working", s.id);
       }
     }

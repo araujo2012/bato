@@ -1,3 +1,4 @@
+import { metrics, summary } from "./core/metrics.ts";
 import type { Engine } from "./core/engine.ts";
 import { getProject } from "./core/projects.ts";
 import { obstacles, offers } from "./core/scheduling.ts";
@@ -150,5 +151,6 @@ export function graph(c: Core, project: Project): string {
     `Vagas para começar tasks agora: ${offers(c).find((o) => o.projectId === project.id)?.slots ?? 0} (até ${project.max_parallel} em paralelo neste projeto).`,
     ...(done.length ? [`Concluídas por último: ${done.map((t) => `${t.id} "${t.title}"`).join(", ")}`] : []),
     `### Agentes\n${agents.map((a) => `- ${a.id}: ${a.role}${a.model ? `, modelo ${a.model}` : ""}${a.status === "ok" ? "" : `, conta indisponível (${a.status})`}`).join("\n")}`,
+    ...[summary(metrics(c, project.id))].filter(Boolean),
   ].join("\n");
 }
