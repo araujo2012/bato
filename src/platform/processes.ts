@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -33,6 +33,30 @@ export function cliEnv(extra: Record<string, string>, base: NodeJS.ProcessEnv = 
 /** Starts a program in a group of its own, so that the commands it runs can be ended with it. */
 export function launch(file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }): ChildProcessWithoutNullStreams {
   return spawn(file, args, { ...options, stdio: "pipe", detached: !windows, windowsHide: true });
+}
+
+const ps = (pid: number, fields: string): Promise<string> => new Promise((resolve) => {
+  execFile("ps", ["-o", fields, "-p", String(pid)], { timeout: 5000 }, (_, stdout) => resolve(String(stdout ?? "").trim()));
+});
+
+/**
+ * When a program started, as the system tells it. With the number, it tells this program apart
+ * from a later one that got the same number. Not available on Windows.
+ */
+export async function identity(pid: number | undefined): Promise<string | undefined> {
+  if (windows || pid === undefined) return undefined;
+  return (await ps(pid, "lstart=")) || undefined;
+}
+
+/**
+ * Ends a group the app started in an earlier run and that outlived it, so two agents never work in one folder.
+ * Only a group that is still led by the same program, started at the same time.
+ */
+export async function endOrphan(pid: number, since: string): Promise<boolean> {
+  if (windows) return false;
+  const seen = (await ps(pid, "pgid=,lstart=")).match(/^(\d+)\s+(.+)$/);
+  if (!seen || Number(seen[1]) !== pid || seen[2]!.trim() !== since.trim()) return false;
+  try { process.kill(-pid, "SIGKILL"); return true; } catch { return false; }
 }
 
 /** Ends the program and everything it started. */

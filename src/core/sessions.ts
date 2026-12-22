@@ -63,7 +63,7 @@ export const holdsBaton = (c: Core, sessionId: string): Task[] =>
   c.db.all<Task>("SELECT * FROM task WHERE holder_kind = 'session' AND holder_session = ?", sessionId);
 
 export function closeTurn(c: Core, s: Session, activity: Activity): void {
-  c.db.run(`UPDATE session SET turn_active = 0, activity = ?, after_turn = NULL, interrupting = 0, command_since = NULL,
+  c.db.run(`UPDATE session SET turn_active = 0, activity = ?, after_turn = NULL, interrupting = 0, command_since = NULL, pid = NULL, pid_since = NULL,
     ended_at = CASE WHEN ? IN ('finished','crashed') THEN ? ELSE NULL END WHERE id = ?`, activity, activity, c.now(), s.id);
 }
 

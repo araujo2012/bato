@@ -17,6 +17,8 @@ export function handleEvent(c: Core, e: AgentEvent): void {
       c.db.run("UPDATE session SET activity = ?, command_since = ?, last_signal_at = ? WHERE id = ?", activity, commandSince, c.now(), s.id);
     };
     switch (e.type) {
+      case "process":
+        return void c.db.run("UPDATE session SET pid = ?, pid_since = ? WHERE id = ?", e.pid, e.since, s.id);
       case "started":
         c.db.run("UPDATE session SET cli_session_id = ? WHERE id = ?", e.cliSessionId, s.id);
         return void signal("working", null);

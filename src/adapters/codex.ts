@@ -2,7 +2,7 @@ import { type ChildProcessWithoutNullStreams, execFile } from "node:child_proces
 import { createInterface } from "node:readline";
 import type { AgentEvent, AgentRuntime, TurnInput } from "../core/ports.ts";
 import { PACKAGE_DOMAINS, SECRET_FOLDERS } from "../platform/commands.ts";
-import { cliEnv, endTree, launch, locate } from "../platform/processes.ts";
+import { cliEnv, endTree, identity, launch, locate } from "../platform/processes.ts";
 
 export interface CodexOptions {
   /** Path of the program. By default it is searched. */
@@ -141,7 +141,10 @@ export class CodexRuntime implements AgentRuntime {
       this.#over(live, live.end ?? (live.interrupted ? { type: "turn_ended" } : reason ? { type: reason } : { type: "exited" }));
     });
     await new Promise<void>((resolve, reject) => {
-      child.once("spawn", resolve);
+      child.once("spawn", () => {
+        void identity(child.pid).then((since) => { if (since && !live.over) this.#emit(live, { type: "process", pid: child.pid!, since }); });
+        resolve();
+      });
       child.once("error", (e) => { this.#live.delete(input.sessionId); live.over = true; reject(e); });
     });
     child.stdin.end(input.prompt);

@@ -363,5 +363,8 @@ CREATE TABLE metric_event (
   at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX metric_by_project ON metric_event(project_id, kind);
+-- The program of the active turn, to end it if it outlives the app.
+ALTER TABLE session ADD COLUMN pid INTEGER;
+ALTER TABLE session ADD COLUMN pid_since TEXT;
 `,
 ];

@@ -26,6 +26,8 @@ export interface TurnInput {
 
 export type AgentEvent = { sessionId: string; turn: number } & (
   | { type: "started"; cliSessionId: string }
+  /** The program of the turn, to end it after a restart if it outlived the app. */
+  | { type: "process"; pid: number; since: string }
   | { type: "output" }
   | { type: "tool_used"; tool: string }
   | { type: "command_started" }

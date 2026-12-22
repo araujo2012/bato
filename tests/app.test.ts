@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { BatoApp } from "../src/app.ts";
 import type { AgentEvent, TurnInput } from "../src/core/ports.ts";
 import { addAccount, addAgent, addProject, confirmTask, createTask, getSession, getTask } from "../src/core/projects.ts";
 import { startTask } from "../src/core/scheduling.ts";
-import { cliEnv } from "../src/platform/processes.ts";
+import { cliEnv, endOrphan, identity } from "../src/platform/processes.ts";
 import { baton } from "./helpers.ts";
 
 let dir: string;
@@ -270,4 +271,31 @@ test("Codex: permissions follow the role, the network reaches only package regis
   expect(failure("Error: Not logged in. Run `codex login`")).toBe("auth_expired");
   expect(failure("You've hit your usage limit")).toBe("limit_reached");
   expect(failure("stream disconnected")).toBeUndefined();
+});
+
+test.skipIf(process.platform === "win32")("a program that outlives the app is ended when it starts again, and its turn counts as crashed", async () => {
+  const { app, messages, start } = await open("claude");
+  const { session } = start("FAKE:command");
+  await until(() => messages.some((m) => m["subtype"] === "child") && app.core.db.get("SELECT 1 FROM session WHERE id = ? AND pid IS NOT NULL", session));
+  const pid = messages.find((m) => m["subtype"] === "child")!["pid"] as number;
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  await app.close(); // as if the app had died: nobody ended the agent
+  expect(alive()).toBe(true);
+  const again = new BatoApp({ dataDir: join(dir, "data"), promptsDir, runtimes: { claude: new ClaudeCodeRuntime({ bin: process.execPath, binArgs: [fakeClaude] }) }, graceMs: 2000 });
+  closers.push(() => again.close());
+  await again.start(60_000);
+  await until(() => !alive());
+  expect(getSession(again.core, session)).toMatchObject({ activity: "crashed", pid: null });
+});
+
+test.skipIf(process.platform === "win32")("only the same program, started at the same time, is ended after a restart", async () => {
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{}, 60000)"], { detached: true, stdio: "ignore" });
+  closers.push(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
+  await new Promise((r) => child.once("spawn", r));
+  const since = (await identity(child.pid))!;
+  expect(since).toMatch(/\d{4}/);
+  expect(await endOrphan(child.pid!, "Mon Jan  1 00:00:00 2001")).toBe(false); // another program that got the same number
+  expect(await endOrphan(process.pid, since)).toBe(false); // not a group the app started
+  expect(await endOrphan(child.pid!, since)).toBe(true);
+  await until(() => child.exitCode !== null || child.signalCode !== null);
 });

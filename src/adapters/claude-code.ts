@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { AgentEvent, AgentRuntime, TurnInput } from "../core/ports.ts";
 import { PACKAGE_DOMAINS, SECRET_FOLDERS } from "../platform/commands.ts";
-import { cliEnv, endTree, launch, locate } from "../platform/processes.ts";
+import { cliEnv, endTree, identity, launch, locate } from "../platform/processes.ts";
 
 export interface ClaudeOptions {
   /** Path of the program. By default it is searched. */
@@ -113,7 +113,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     createInterface({ input: child.stdout }).on("line", (line) => this.#read(live, line));
     child.once("close", () => this.#over(live, { type: "exited" }));
     await new Promise<void>((resolve, reject) => {
-      child.once("spawn", resolve);
+      child.once("spawn", () => {
+        void identity(child.pid).then((since) => { if (since && !live.over) this.#emit(live, { type: "process", pid: child.pid!, since }); });
+        resolve();
+      });
       child.once("error", (e) => { this.#live.delete(input.sessionId); live.over = true; reject(e); });
     });
     this.#send(live, { type: "user", message: { role: "user", content: [{ type: "text", text: input.prompt }] } });
