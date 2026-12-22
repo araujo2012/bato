@@ -24,8 +24,8 @@ export function ChatPage({ project, go }: { project: string; go: (p: Page) => vo
     </section>
     {!!data?.plan.length && <section>
       <h2>Plano</h2>
-      <ul className="list">{data.plan.map((t) => <li key={t.id}><button onClick={() => go({ at: "task", project, task: t.id })}>
-        <span className="id">{t.id}</span><strong>{t.title}</strong><span className="muted">{(JSON.parse(t.areas) as string[]).join(", ")}</span><Tag tone={tone(t.state)}>{STATE[t.state]}</Tag>
+      <ul className="list">{data.plan.map((t) => <li key={t.id}><button onClick={() => go({ at: "task", project: t.project_id, task: t.id })}>
+        <span className="id">{t.id}</span><strong>{t.title}</strong>{t.project_id !== project && <Tag>{data.others.find((o) => o.id === t.project_id)?.name ?? t.project_id}</Tag>}<span className="muted">{(JSON.parse(t.areas) as string[]).join(", ")}</span><Tag tone={tone(t.state)}>{STATE[t.state]}</Tag>
       </button></li>)}</ul>
       {drafts.length > 0 && <button className="primary" disabled={action.busy || data.working} onClick={() => void action.run(() => api.confirmPlan(project, data.conversation!))}>Confirmar {drafts.length === 1 ? "a task" : `as ${drafts.length} tasks`}</button>}
     </section>}
@@ -34,5 +34,23 @@ export function ChatPage({ project, go }: { project: string; go: (p: Page) => vo
       <button className="primary" disabled={action.busy || !text.trim()}>Enviar</button>
     </form>
     <Problem text={action.error} />
+    <Others project={project} allowed={data?.allowed ?? []} others={data?.others ?? []} />
   </>;
+}
+
+/** For work that spans two projects, the user lets this conversation create tasks in the other one too. */
+function Others({ project, allowed, others }: { project: string; allowed: string[]; others: { id: string; name: string }[] }) {
+  const [chosen, choose] = useState("");
+  const action = useAction();
+  const left = others.filter((o) => !allowed.includes(o.id));
+  if (others.length === 0) return null;
+  return <section>
+    <h2>Outros projetos</h2>
+    <p className="muted">{allowed.length ? `Esta conversa também cria tasks em: ${allowed.map((id) => others.find((o) => o.id === id)?.name ?? id).join(", ")}.` : "Se o pedido envolve outro projeto, como um backend e o app que o usa, autorize-o aqui. Cada projeto faz o seu merge."}</p>
+    {left.length > 0 && <form className="row" onSubmit={(e) => { e.preventDefault(); void action.run(() => api.allowProject(project, chosen || left[0]!.id)); }}>
+      <select aria-label="Projeto" value={chosen || left[0]!.id} onChange={(e) => choose(e.target.value)}>{left.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>
+      <button disabled={action.busy}>Autorizar nesta conversa</button>
+    </form>}
+    <Problem text={action.error} />
+  </section>;
 }

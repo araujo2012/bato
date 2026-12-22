@@ -15,6 +15,7 @@ export const OBSTACLE: Record<string, string> = {
 };
 export const EVENT: Record<string, string> = {
   start: "começou com", pass: "passou para", call: "chamou", return: "devolveu para", take: "recolheu de", assign: "atribuiu a", to_human: "perguntou a você", from_human: "respondeu a", close: "encerrou",
+  user_paused: "pausou a task", user_took: "assumiu o bastão", user_resumed: "devolveu o bastão",
 };
 export const GATE: Record<string, string> = { prepare: "o Bato está preparando a pasta", check: "o Bato está conferindo a entrega", deliver: "o Bato está rodando as validações", merge: "o Bato está fazendo o merge" };
 export const DECISION: Record<string, string> = { start: "começou", take: "recolheu o bastão", assign: "devolveu a um agente" };

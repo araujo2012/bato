@@ -186,9 +186,9 @@ export const TOOLS: Record<string, Tool> = {
     run: ({ core }, s, a) => { replyUser(core, s, a.text); return "Sent. If you are waiting for the user, end your turn."; },
   }),
   create_tasks: tool({
-    description: "Creates the tasks of a plan as drafts. They only start after the user confirms the plan. depends_on lists keys of earlier tasks in this call, or existing task ids.", roles: ["interlocutor"],
+    description: "Creates the tasks of a plan as drafts. They only start after the user confirms the plan. depends_on lists keys of earlier tasks in this call, or existing task ids. project puts a task in another project the user allowed in this conversation.", roles: ["interlocutor"],
     input: { tasks: z.array(z.object({
-      key: z.string().min(1), title: z.string().min(1), areas: z.array(z.string()).min(1).describe("Expected paths, such as src/auth/**"),
+      key: z.string().min(1), project: z.string().optional().describe("Leave out for this project"), title: z.string().min(1), areas: z.array(z.string()).min(1).describe("Expected paths, such as src/auth/**"),
       depends_on: z.array(z.string()).optional(), priority: z.number().int().optional(),
       contract: z.object({ objective: z.string().min(1), why: z.string().min(1), criteria: z.array(z.string().min(1)).min(1).describe("Each one provable true or false"), limits: z.array(z.string()).optional(), assumptions: z.array(z.string()).optional() }),
     })).min(1) },

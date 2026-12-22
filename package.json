@@ -10,7 +10,8 @@
     "build": "node build.ts",
     "start": "node build.ts && electron .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "dist": "node build.ts && electron-builder --publish never"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
@@ -20,6 +21,7 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^7.1.2",
@@ -34,5 +36,43 @@
     "zod": "^4.6.7"
   },
   "description": "A local desktop workspace where AI agents build software together",
-  "main": "dist/main/main.js"
+  "main": "dist/main/main.js",
+  "build": {
+    "appId": "dev.bato.desktop",
+    "productName": "Bato",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "prompts/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/node-pty/**",
+      "node_modules/@anthropic-ai/sandbox-runtime/**",
+      "node_modules/@pondwader/socks5-server/**",
+      "node_modules/commander/**",
+      "node_modules/node-forge/**",
+      "dist/main/srt.mjs"
+    ],
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": null
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
 }

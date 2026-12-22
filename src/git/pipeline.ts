@@ -191,7 +191,11 @@ export class Pipeline {
       const main = await this.fetchMain(project, signal);
       if (!(await repo.isAncestor(main, this.#task(first).last_commit!))) {
         const conflicts = await this.#join(this.#task(first), repo, main);
-        if (conflicts) return back(`The branch conflicts with the latest main in: ${conflicts.join(", ")}. The merge is open in your folder: resolve it keeping both behaviours, commit, and use merge_pr again. To give up, run git merge --abort.`);
+        if (conflicts) {
+          const holder = this.#task(first).holder_session;
+          core.db.run("INSERT INTO metric_event (project_id, task_id, session_id, kind, value, at) VALUES (?, ?, ?, 'merge_conflict', ?, ?)", project.id, first.id, holder, JSON.stringify(conflicts), core.now());
+          return back(`The branch conflicts with the latest main in: ${conflicts.join(", ")}. The merge is open in your folder: resolve it keeping both behaviours, commit, and use merge_pr again. To give up, run git merge --abort.`);
+        }
       }
       const t = this.#task(first);
       if (!core.db.get("SELECT 1 FROM validation_run WHERE task_id = ? AND commit_sha = ? AND ok = 1", t.id, t.last_commit)) {

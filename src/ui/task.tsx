@@ -26,6 +26,7 @@ export function TaskPage({ project, task: id, go }: { project: Project; task: st
     <Requests requests={data.requests} go={go} />
     {task.state === "draft" && <section className="card"><p>Confira o contrato. Depois da confirmação, a task pode começar.</p><button className="primary" disabled={action.busy} onClick={() => void action.run(() => api.confirmTask(project.id, id))}>Confirmar plano</button></section>}
     {task.state === "ready" && <Start project={project} task={id} />}
+    <Controls project={project.id} task={task} />
     <Problem text={action.error} />
     <div className="tabs" role="tablist">{Object.entries(TABS).map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k as keyof typeof TABS)}>{label}</button>)}</div>
     {tab === "live" && <Live project={project.id} sessions={sessions} />}
@@ -40,6 +41,31 @@ export function TaskPage({ project, task: id, go }: { project: Project; task: st
     {tab === "proofs" && (data.proofs.length ? data.proofs.map((p) => <article key={p.id} className="card"><p><Tag tone={p.approved ? "good" : "warn"}>{p.approved ? "Aprovada" : "Reprovada"}</Tag> <code>{p.commit_sha.slice(0, 10)}</code> <span className="muted">{time(p.at)}</span></p><pre className="text">{p.evidence}</pre></article>) : <Empty>Nenhuma prova ainda.</Empty>)}
     {!over && <footer className="row">{sure ? <><span>Cancelar para sempre?</span><button className="danger" disabled={action.busy} onClick={() => void action.run(() => api.cancelTask(project.id, id)).then(() => setSure(false))}>Cancelar a task</button><button onClick={() => setSure(false)}>Voltar</button></> : <button onClick={() => setSure(true)}>Cancelar task</button>}</footer>}
   </>;
+}
+
+/** The user stops a task, or takes the baton to change the files directly, and gives it back. */
+function Controls({ project, task }: { project: string; task: { id: string; state: string; holder_kind: string | null; paused: number; worktree: string | null } }) {
+  const action = useAction();
+  const [note, setNote] = useState("");
+  if (task.paused === 2) return <section className="card">
+    <h2>Você está com o bastão</h2>
+    <p>Os agentes desta task estão parados. Mude os arquivos desta pasta no seu editor e devolva o bastão quando terminar:</p>
+    <p className="path">{task.worktree}</p>
+    <Field label="O que você fez (o agente lê antes de continuar)"><textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} /></Field>
+    <Problem text={action.error} />
+    <button className="primary" disabled={action.busy} onClick={() => void action.run(() => api.resumeTask(project, task.id, note))}>Devolver o bastão</button>
+  </section>;
+  if (task.paused === 1) return <section className="card row spread">
+    <p>Você pausou esta task. O agente com o bastão continua quando você retomar.</p>
+    <Problem text={action.error} />
+    <button className="primary" disabled={action.busy} onClick={() => void action.run(() => api.resumeTask(project, task.id))}>Retomar</button>
+  </section>;
+  if (!["active", "awaiting_merge"].includes(task.state) || task.holder_kind !== "session") return null;
+  return <div className="row">
+    <button disabled={action.busy} onClick={() => void action.run(() => api.pauseTask(project, task.id))}>Pausar</button>
+    {task.worktree && <button disabled={action.busy} onClick={() => void action.run(() => api.takeTask(project, task.id))}>Assumir o bastão</button>}
+    <Problem text={action.error} />
+  </div>;
 }
 
 function Start({ project, task }: { project: Project; task: string }) {

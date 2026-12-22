@@ -141,7 +141,7 @@ CREATE INDEX frame_open ON call_frame(task_id, open);
 CREATE TABLE baton_event (
   id INTEGER PRIMARY KEY,
   task_id TEXT NOT NULL REFERENCES task(id),
-  type TEXT NOT NULL CHECK (type IN ('start','pass','call','return','take','assign','to_human','from_human','close')),
+  type TEXT NOT NULL CHECK (type IN ('start','pass','call','return','take','assign','to_human','from_human','close','user_paused','user_took','user_resumed')),
   from_session TEXT REFERENCES session(id),
   to_session TEXT REFERENCES session(id),
   content TEXT NOT NULL,
@@ -341,5 +341,30 @@ CREATE TABLE chat_message (
 ALTER TABLE task ADD COLUMN conversation_id INTEGER REFERENCES conversation(id);
 -- The contract as written, to render it again when the title or the areas change.
 ALTER TABLE task ADD COLUMN contract TEXT;
+`,
+  `
+-- Stopped by the user: 1 paused, 2 taken to work on it directly. The agent with the baton keeps it.
+ALTER TABLE task ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1, 2));
+-- Other projects the user let a conversation create tasks in.
+CREATE TABLE conversation_access (
+  conversation_id INTEGER NOT NULL REFERENCES conversation(id),
+  project_id TEXT NOT NULL REFERENCES project(id),
+  PRIMARY KEY (conversation_id, project_id)
+) STRICT;
+-- What no other table keeps, for the metrics: the use of each turn, alarms, crashes and conflicts.
+CREATE TABLE metric_event (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT REFERENCES task(id),
+  session_id TEXT REFERENCES session(id),
+  agent_id TEXT REFERENCES agent(id),
+  kind TEXT NOT NULL,
+  value TEXT,
+  at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX metric_by_project ON metric_event(project_id, kind);
+-- The program of the active turn, to end it if it outlives the app.
+ALTER TABLE session ADD COLUMN pid INTEGER;
+ALTER TABLE session ADD COLUMN pid_since TEXT;
 `,
 ];

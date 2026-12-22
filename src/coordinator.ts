@@ -1,3 +1,4 @@
+import { metrics, summary } from "./core/metrics.ts";
 import type { Engine } from "./core/engine.ts";
 import { getProject } from "./core/projects.ts";
 import { obstacles, offers } from "./core/scheduling.ts";
@@ -133,12 +134,13 @@ export function graph(c: Core, project: Project): string {
   const tasks = c.db.all<Task & { agent: string | null; activity: string | null }>(
     `SELECT t.*, a.name AS agent, s.activity FROM task t LEFT JOIN session s ON s.id = t.holder_session LEFT JOIN agent a ON a.id = s.agent_id
      WHERE t.project_id = ? AND t.state NOT IN ('done','cancelled') ORDER BY t.priority DESC, t.seq`, project.id);
-  const deps = (id: string) => c.db.all<{ depends_on: string; state: string }>("SELECT d.depends_on, t.state FROM task_dependency d JOIN task t ON t.id = d.depends_on WHERE d.task_id = ?", id);
+  const deps = (id: string) => c.db.all<{ depends_on: string; state: string; project: string | null }>(
+    "SELECT d.depends_on, t.state, CASE WHEN t.project_id <> ? THEN p.name END AS project FROM task_dependency d JOIN task t ON t.id = d.depends_on JOIN project p ON p.id = t.project_id WHERE d.task_id = ?", project.id, id);
   const rows = tasks.map((t) => {
     const d = deps(t.id).filter((x) => x.state !== "done");
     return `- ${t.id} "${t.title}": ${t.state}${t.phase ? `, ${t.phase}` : ""}${t.route ? `, rota ${t.route}` : ""}, áreas ${(JSON.parse(t.areas) as string[]).join(", ")}`
-      + (t.priority ? `, prioridade ${t.priority}` : "") + (d.length ? `, depende de ${d.map((x) => `${x.depends_on} (${x.state})`).join(", ")}` : "")
-      + (t.agent ? `, com ${t.agent} (${t.activity})` : "") + (t.recoveries ? `, ${t.recoveries} recuperações` : "")
+      + (t.priority ? `, prioridade ${t.priority}` : "") + (d.length ? `, depende de ${d.map((x) => `${x.depends_on} (${x.state}${x.project ? `, no projeto ${x.project}` : ""})`).join(", ")}` : "")
+      + (t.agent ? `, com ${t.agent} (${t.activity})` : "") + (t.paused ? `, ${t.paused === 2 ? "com o usuário" : "pausada pelo usuário"}: não mexa` : "") + (t.recoveries ? `, ${t.recoveries} recuperações` : "")
       + (t.state === "ready" ? `, impedimentos: ${obstacles(c, project.id, t.id).join(", ") || "nenhum"}` : "");
   });
   const agents = c.db.all<Agent & { status: string }>(
@@ -149,5 +151,6 @@ export function graph(c: Core, project: Project): string {
     `Vagas para começar tasks agora: ${offers(c).find((o) => o.projectId === project.id)?.slots ?? 0} (até ${project.max_parallel} em paralelo neste projeto).`,
     ...(done.length ? [`Concluídas por último: ${done.map((t) => `${t.id} "${t.title}"`).join(", ")}`] : []),
     `### Agentes\n${agents.map((a) => `- ${a.id}: ${a.role}${a.model ? `, modelo ${a.model}` : ""}${a.status === "ok" ? "" : `, conta indisponível (${a.status})`}`).join("\n")}`,
+    ...[summary(metrics(c, project.id))].filter(Boolean),
   ].join("\n");
 }

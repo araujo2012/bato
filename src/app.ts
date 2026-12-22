@@ -1,3 +1,4 @@
+import { endOrphan } from "./platform/processes.ts";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Coordinator } from "./coordinator.ts";
@@ -55,12 +56,21 @@ export class BatoApp {
 
   async start(tickMs = 5000): Promise<void> {
     await this.mcp.listen();
+    // Programs of the last run that are still at work end first: their turns are taken as crashed below.
+    for (const s of this.core.db.all<{ pid: number; pid_since: string }>("SELECT pid, pid_since FROM session WHERE turn_active = 1 AND pid IS NOT NULL")) {
+      await endOrphan(s.pid, s.pid_since);
+    }
     recoverAfterRestart(this.core);
     this.engine.pump();
     this.#timer = setInterval(() => void this.engine.tick().catch((e: unknown) => this.#options.onError?.(e)), tickMs);
   }
 
+  #closed = false;
+
+  /** Safe to call twice. */
   async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
     clearInterval(this.#timer);
     await this.pipeline?.close();
     this.engine.dispose();

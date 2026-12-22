@@ -57,7 +57,9 @@ function App() {
 
 function Home({ data, go }: { data: Awaited<ReturnType<typeof api.overview>>; go: (p: Page) => void }) {
   return <>
-    <header><h1>Geral</h1><p>{data.slots.max - data.slots.free} de {data.slots.max} vagas em uso</p></header>
+    <header className="row spread"><div><h1>Geral</h1><p>{data.slots.max - data.slots.free} de {data.slots.max} vagas em uso</p></div>{!data.halted && <StopAll />}</header>
+    {data.halted && <Halted />}
+    {data.waiting.map((name) => <p key={name} className="card">{name} tem tasks prontas, mas espera uma vaga há mais de 30 minutos. Aumente as vagas ou a prioridade dele em Ajustes.</p>)}
     <Requests requests={data.requests} go={go} />
     <section>
       <h2>Projetos</h2>
@@ -70,6 +72,22 @@ function Home({ data, go }: { data: Awaited<ReturnType<typeof api.overview>>; go
       <AddProject onAdded={(id) => go({ at: "project", project: id })} />
     </section>
   </>;
+}
+
+function StopAll() {
+  const [sure, setSure] = useState(false);
+  const action = useAction();
+  if (!sure) return <button onClick={() => setSure(true)}>Parar todos os agentes</button>;
+  return <div className="row"><span>Parar todos agora?</span><button className="danger" disabled={action.busy} onClick={() => void action.run(() => api.stopAll()).then(() => setSure(false))}>Parar todos</button><button onClick={() => setSure(false)}>Voltar</button><Problem text={action.error} /></div>;
+}
+
+function Halted() {
+  const action = useAction();
+  return <section className="card row spread">
+    <p>Você parou todos os agentes. Nada começa até você retomar, e cada um continua de onde parou.</p>
+    <Problem text={action.error} />
+    <button className="primary" disabled={action.busy} onClick={() => void action.run(() => api.resumeAll())}>Retomar os agentes</button>
+  </section>;
 }
 
 function AddProject({ onAdded }: { onAdded: (id: string) => void }) {

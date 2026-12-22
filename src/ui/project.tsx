@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { HumanRequest } from "../api.ts";
 import type { Account, Priority, Project } from "../core/types.ts";
 import { api, useAction, useData } from "./bridge.ts";
-import { ACTIVITY, DECISION, GATE, lines, MODE, OBSTACLE, PRIORITY, STATE, time } from "./labels.ts";
+import { ACTIVITY, DECISION, GATE, lines, MODE, OBSTACLE, PRIORITY, ROLE, STATE, time } from "./labels.ts";
 import type { Page } from "./main.tsx";
 import { Checks, Empty, Field, Problem, Tag, tone } from "./parts.tsx";
 import { Requests } from "./requests.tsx";
@@ -36,7 +36,32 @@ export function ProjectPage({ project, accounts, requests, go }: { project: Proj
     </section>
     <Orchestrator project={project.id} />
     <Main project={project.id} />
+    <Metrics project={project.id} />
   </>;
+}
+
+const pct = (x: number | null) => (x === null ? "—" : `${Math.round(x * 100)}%`);
+const num = (x: number | null, unit = "") => (x === null ? "—" : `${x.toFixed(1).replace(".", ",")}${unit}`);
+
+/** How the work is going, to keep the routes and documents that help. */
+function Metrics({ project }: { project: string }) {
+  const { data: m } = useData(() => api.metrics(project), [project]);
+  if (!m) return null;
+  const routes = [["all", "Todas"], ["proven", "Rota provada"], ["direct", "Rota direta"]] as const;
+  return <section>
+    <h2>Resultados</h2>
+    {m.routes.all.tasks === 0 ? <Empty>Os números aparecem quando a primeira task terminar.</Empty> : <table className="table">
+      <thead><tr><th></th><th>Tasks</th><th>Aprovadas na 1ª prova</th><th>Trocas de bastão</th><th>Recuperações</th><th>Perguntas a você</th><th>Até o merge</th></tr></thead>
+      <tbody>{routes.map(([k, label]) => { const g = m.routes[k]; return <tr key={k}><th>{label}</th><td>{g.tasks}</td><td>{pct(g.firstProof)}</td><td>{num(g.passes)}</td><td>{num(g.recoveries)}</td><td>{num(g.humans)}</td><td>{num(g.mergeMinutes, " min")}</td></tr>; })}</tbody>
+    </table>}
+    <ul className="plain">
+      <li>Conflitos por merge: {num(m.conflictsPerMerge)}. Paradas: {m.stalled}, das quais {m.falseAlarms} eram só silêncio. Falhas do programa: {m.crashes}.</li>
+      <li>Documentos entregues: {m.docs.delivered}, abertos pelos agentes: {m.docs.opened}, marcados como suspeitos: {m.docs.suspect}.</li>
+      <li>Propostas aceitas: {m.proposals.accepted}, recusadas: {m.proposals.rejected}.{m.proposals.curatorCost ? ` Custo do Curador: US$ ${m.proposals.curatorCost.toFixed(2)}.` : ""}</li>
+      {m.usage.map((u) => <li key={`${u.role}${u.model}`}>{ROLE[u.role] ?? u.role} ({u.model}): {u.turns} turnos, {u.input.toLocaleString("pt-BR")} tokens lidos, {u.output.toLocaleString("pt-BR")} escritos{u.cost ? `, US$ ${u.cost.toFixed(2)}` : ""}</li>)}
+    </ul>
+    <p className="muted">Falhas descobertas depois do merge ainda não são medidas.</p>
+  </section>;
 }
 
 /** Why the Orchestrator did what it did. */
