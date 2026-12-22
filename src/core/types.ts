@@ -41,7 +41,7 @@ export interface Task {
   holder_session: string | null; taken_from: string | null; handoffs: number; recoveries: number; created_at: number;
   branch: string | null; pr: string | null; gate: Gate | null; gate_from: string | null; gate_phase: Phase | null;
   git_dir: string | null; base_commit: string | null; last_commit: string | null; restarts: number;
-  approved_commit: string | null; accepted_commit: string | null; merge_request: string | null; merged_at: number | null;
+  approved_commit: string | null; accepted_commit: string | null; merge_request: string | null; merged_at: number | null; conversation_id: number | null; contract: string | null;
 }
 export interface Session {
   id: string; project_id: string; task_id: string | null; agent_id: string; cli_session_id: string | null;

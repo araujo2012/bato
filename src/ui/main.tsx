@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { AccountsPage } from "./accounts.tsx";
 import { AgentsPage } from "./agents.tsx";
 import { api, bridge, useAction, useData } from "./bridge.ts";
+import { ChatPage } from "./chat.tsx";
 import { DocsPage } from "./docs.tsx";
 import { PRIORITY } from "./labels.ts";
 import { Empty, Field, Problem, Tag } from "./parts.tsx";
@@ -13,7 +14,7 @@ import "./style.css";
 
 export type Page =
   | { at: "home" } | { at: "accounts" } | { at: "agents" } | { at: "global-docs" }
-  | { at: "project"; project: string } | { at: "docs"; project: string } | { at: "task"; project: string; task: string };
+  | { at: "project"; project: string } | { at: "chat"; project: string } | { at: "docs"; project: string } | { at: "task"; project: string; task: string };
 
 function App() {
   const [page, go] = useState<Page>({ at: "home" });
@@ -33,7 +34,7 @@ function App() {
         <h2>Projetos</h2>
         {data.projects.map((p) => <div key={p.id}>
           {item({ at: "project", project: p.id }, p.name, data.requests.filter((r) => r.project_id === p.id).length)}
-          {current?.id === p.id && <div className="sub">{item({ at: "docs", project: p.id }, "Documentos")}</div>}
+          {current?.id === p.id && <div className="sub">{item({ at: "chat", project: p.id }, "Conversa")}{item({ at: "docs", project: p.id }, "Documentos")}</div>}
         </div>)}
         <h2>Configuração</h2>
         {item({ at: "agents" }, "Agentes")}
@@ -45,6 +46,7 @@ function App() {
         {page.at === "accounts" && <AccountsPage accounts={data.accounts} />}
         {page.at === "agents" && <AgentsPage accounts={data.accounts} projects={data.projects} go={go} />}
         {page.at === "global-docs" && <DocsPage key="global" project="" />}
+        {page.at === "chat" && <ChatPage key={page.project} project={page.project} go={go} />}
         {page.at === "docs" && <DocsPage key={page.project} project={page.project} />}
         {page.at === "project" && current && <ProjectPage key={current.id} project={current} accounts={data.accounts} requests={data.requests} go={go} />}
         {page.at === "task" && current && <TaskPage key={page.task} project={current} task={page.task} go={go} />}

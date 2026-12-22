@@ -130,6 +130,7 @@ export class DocStore {
     if (task.state !== "draft" && !byUser) throw new CoreError("WRONG_STATE", "A confirmed contract only changes with the user");
     if (!contract.objective.trim() || contract.criteria.length === 0) throw new CoreError("INVALID", "A contract needs an objective and at least one criterion");
     const dependsOn = this.#core.db.all<{ depends_on: string }>("SELECT depends_on FROM task_dependency WHERE task_id = ?", taskId).map((d) => d.depends_on);
+    this.#core.db.run("UPDATE task SET contract = ? WHERE id = ?", JSON.stringify(contract), taskId);
     this.#writeFile(this.#taskFile(projectId, taskId, "contract.md"),
       renderContract({ id: taskId, title: task.title, project: getProject(this.#core, projectId).name, dependsOn, areas: JSON.parse(task.areas) as string[] }, contract));
   }

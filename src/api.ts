@@ -10,6 +10,7 @@ import { addAccount, addAgent, addProject, confirmTask, createTask, emit, getAcc
 import { freeGlobalSlots, globalMax, obstacles, startTask } from "./core/scheduling.ts";
 import type { Account, Agent, Priority, Project, Route, Session, Task } from "./core/types.ts";
 import { type Contract, type DocType, slug } from "./docs/format.ts";
+import { confirmPlan, currentConversation, messages, newConversation, planOf, say } from "./chat.ts";
 import { mainState } from "./docs/main-state.ts";
 import { type Decision, resolveProposal, userProposals } from "./docs/proposals.ts";
 import { GLOBAL } from "./docs/store.ts";
@@ -126,6 +127,24 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
       db.run("UPDATE orchestrator_event SET at = 0 WHERE project_id = ? AND handled_at IS NULL", projectId); // no need to wait for more
       engine.pump();
     },
+    /** The current conversation with the Interlocutor, and the plan it made. */
+    chat(projectId: string) {
+      const conv = currentConversation(core, getProject(core, projectId).id);
+      if (!conv) return { conversation: null, messages: [], plan: [], working: false };
+      const s = conv.session_id ? getSession(core, conv.session_id) : undefined;
+      return { conversation: conv.id, messages: messages(core, conv.id), plan: planOf(core, conv.id), working: !s || s.turn_active === 1 || s.activity === "queued" };
+    },
+    async say(projectId: string, text: string) {
+      const project = getProject(core, projectId);
+      const cwd = currentConversation(core, projectId)?.session_id || !app.pipeline ? undefined : await app.pipeline.mainCheckout(project).catch(() => undefined);
+      return say(core, engine, project.id, text, cwd);
+    },
+    newConversation: (projectId: string) => newConversation(core, getProject(core, projectId).id),
+    confirmPlan(projectId: string, conversationId: number) {
+      const ids = confirmPlan(core, projectId, conversationId);
+      engine.pump();
+      return ids;
+    },
     decisions: (projectId: string) => db.all<{ id: number; task_id: string | null; decision: string; reason: string; at: number }>(
       "SELECT * FROM orchestrator_decision WHERE project_id = ? ORDER BY id DESC LIMIT 20", projectId),
     async checkMain(projectId: string) {
@@ -197,7 +216,7 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
 }
 
 /** These only read, so the window does not need a refresh after them. */
-export const READS: ReadonlySet<string> = new Set<keyof Api>(["overview", "agents", "mainState", "decisions", "tasks", "task", "diff", "live", "docs", "doc", "proposals"]);
+export const READS: ReadonlySet<string> = new Set<keyof Api>(["overview", "agents", "mainState", "decisions", "chat", "tasks", "task", "diff", "live", "docs", "doc", "proposals"]);
 
 export type Api = ReturnType<typeof createApi>;
 export type Remote = { [K in keyof Api]: (...args: Parameters<Api[K]>) => Promise<Awaited<ReturnType<Api[K]>>> };

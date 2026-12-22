@@ -321,4 +321,25 @@ CREATE TABLE doc_review (
   PRIMARY KEY (project_id, doc_id, revision)
 ) STRICT;
 `,
+  `
+-- Talking with the Interlocutor. A plan is the drafts created in one conversation.
+CREATE TABLE conversation (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  session_id TEXT REFERENCES session(id),
+  started_at INTEGER NOT NULL,
+  closed_at INTEGER
+) STRICT;
+CREATE TABLE chat_message (
+  id INTEGER PRIMARY KEY,
+  conversation_id INTEGER NOT NULL REFERENCES conversation(id),
+  author TEXT NOT NULL CHECK (author IN ('user','agent')),
+  text TEXT NOT NULL,
+  sent INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL
+) STRICT;
+ALTER TABLE task ADD COLUMN conversation_id INTEGER REFERENCES conversation(id);
+-- The contract as written, to render it again when the title or the areas change.
+ALTER TABLE task ADD COLUMN contract TEXT;
+`,
 ];
