@@ -6,6 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { ClaudeCodeRuntime, permissionArgs, sandboxSettings } from "../src/adapters/claude-code.ts";
+import { CodexRuntime, failure, permissionSettings, toml } from "../src/adapters/codex.ts";
 import { FakeRuntime } from "../src/adapters/fake.ts";
 import { BatoApp } from "../src/app.ts";
 import type { AgentEvent, TurnInput } from "../src/core/ports.ts";
@@ -23,16 +24,18 @@ afterEach(async () => {
 });
 const promptsDir = join(import.meta.dirname, "../prompts");
 const fakeClaude = join(import.meta.dirname, "fake-claude.mjs");
+const fakeCodex = join(import.meta.dirname, "fake-codex.mjs");
 const until = async (what: () => unknown, ms = 8000) => {
   const end = Date.now() + ms;
   while (!what()) { if (Date.now() > end) throw new Error("Timed out"); await new Promise((r) => setTimeout(r, 10)); }
 };
 
-async function open(cli: "fake" | "claude") {
+async function open(cli: "fake" | "claude" | "codex") {
   const fake = new FakeRuntime();
   const messages: Record<string, any>[] = [];
   const claude = new ClaudeCodeRuntime({ bin: process.execPath, binArgs: [fakeClaude], onMessage: (_, m) => messages.push(m) });
-  const app = new BatoApp({ dataDir: join(dir, "data"), promptsDir, runtimes: { fake, claude }, graceMs: 2000 });
+  const codex = new CodexRuntime({ bin: process.execPath, binArgs: [fakeCodex], onMessage: (_, m) => messages.push(m) });
+  const app = new BatoApp({ dataDir: join(dir, "data"), promptsDir, runtimes: { fake, claude, codex }, graceMs: 2000 });
   closers.push(() => app.close());
   await app.start(60_000);
   const c = app.core;
@@ -194,4 +197,77 @@ test("permissions follow the role, and remote Git is never allowed", () => {
   const curator = permissionArgs("curator", []);
   expect(curator[curator.indexOf("--allowedTools") + 1]).not.toMatch(/Bash|Edit|Write/);
   expect(cliEnv({ A: "1" }, { OPENAI_API_KEY: "k", CLAUDECODE: "1", PATH: "/bin" })).toEqual({ PATH: "/bin", A: "1" });
+});
+
+// Codex adapter, against a program that speaks the same events.
+
+test("Codex: runs a turn, delivers through the tools and hands over", async () => {
+  const { c, fake, messages, start } = await open("codex");
+  process.env["OPENAI_API_KEY"] = "must-not-pass";
+  closers.push(() => { delete process.env["OPENAI_API_KEY"]; });
+  const { id, session } = start("FAKE:deliver");
+  await until(() => fake.turns.some((t) => t.agent.role === "guardian"));
+  expect(getTask(c, "p", id).state).toBe("awaiting_merge");
+  const init = messages.find((m) => m["type"] === "thread.started")!;
+  expect(init["env"]).not.toContain("OPENAI_API_KEY");
+  expect(init["dir"]).toBe(join(dir, "acc"));
+  expect(init["prompt"]).toContain(id); // the prompt goes by stdin, not in the arguments
+  expect(JSON.stringify(init["args"])).not.toContain(fake.turns.at(-1)!.mcp!.token);
+  expect(init["args"]).toEqual(expect.arrayContaining(["--ignore-user-config", "--ignore-rules", "--no-subagents"]));
+  expect(getSession(c, session)).toMatchObject({ activity: "finished", cli_session_id: init["thread_id"] });
+});
+
+test("Codex: a command shows as running, an interruption keeps the session, and stopping ends the commands", async () => {
+  const { app, c, messages, orchestrator, start, s } = await open("codex");
+  const { id, session } = start("FAKE:command");
+  await until(() => messages.some((m) => m["item"]?.type === "fake_child"));
+  expect(s(session).activity).toBe("running_command");
+  const pid = messages.find((m) => m["item"]?.type === "fake_child")!["item"].pid as number;
+  c.db.run("UPDATE session SET activity = 'stalled' WHERE id = ?", session);
+  await app.engine.takeBaton(orchestrator, id);
+  expect(s(session)).toMatchObject({ activity: "idle", turn_active: 0 });
+  expect(getTask(c, "p", id).holder_session).toBe(orchestrator);
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  await until(() => !alive());
+});
+
+test.each([["logged_out", "auth_expired"], ["limit", "limit_reached"], ["crash", "crashed"]])("Codex: %s is recognized as %s", async (mode, activity) => {
+  const { c, start, s } = await open("codex");
+  const { session } = start(`FAKE:${mode}`);
+  await until(() => s(session).activity === activity);
+  expect(c.db.get<{ status: string }>("SELECT status FROM account WHERE id = 'acc'")!.status).toBe(activity === "crashed" ? "ok" : activity);
+});
+
+test("Codex: a second turn resumes the same session", async () => {
+  const messages: Record<string, any>[] = [];
+  const codex = new CodexRuntime({ bin: process.execPath, binArgs: [fakeCodex], onMessage: (_, m) => messages.push(m) });
+  const events: AgentEvent[] = [];
+  codex.onEvent((e) => events.push(e));
+  const input = { sessionId: "x", turn: 1, cliSessionId: null, agent: { role: "executor", model: "gpt-x" }, account: { dir }, cwd: dir, prompt: "hi" } as unknown as TurnInput;
+  await codex.runTurn(input);
+  await until(() => events.some((e) => e.type === "turn_ended"));
+  expect(codex.isAlive("x")).toBe(false);
+  const id = (events.find((e) => e.type === "started") as { cliSessionId: string }).cliSessionId;
+  await codex.runTurn({ ...input, turn: 2, cliSessionId: id });
+  await until(() => events.filter((e) => e.type === "turn_ended").length === 2);
+  const starts = messages.filter((m) => m["type"] === "thread.started");
+  expect(starts.map((m) => m["thread_id"])).toEqual([id, id]);
+  expect(starts[1]!["args"]).not.toContain("--no-subagents"); // the CLI refuses it on a resumed session
+  expect(starts[1]!["args"]).toEqual(expect.arrayContaining(["--model", "gpt-x"]));
+});
+
+test("Codex: permissions follow the role, the network reaches only package registries, and the login is the subscription", () => {
+  const executor = permissionSettings("executor", ["/data"], ["/repo/.git/objects"]);
+  expect(executor).toMatchObject({ approval_policy: "never", default_permissions: "bato", forced_login_method: "chatgpt", web_search: "disabled", "features.network_proxy": true });
+  const profile = (executor["permissions"] as any).bato;
+  expect(profile).toMatchObject({ extends: ":workspace", filesystem: { "/data": "deny", "~/.ssh": "deny", "/repo/.git/objects": "write" } });
+  expect(profile.network.domains).toMatchObject({ "registry.npmjs.org": "allow", "**.github.com": "deny" });
+  const curator = (permissionSettings("curator", [], ["/x"])["permissions"] as any).bato;
+  expect(curator.extends).toBe(":read-only");
+  expect(curator.network).toBeUndefined();
+  expect(curator.filesystem["/x"]).toBeUndefined();
+  expect(toml({ a: "x\"y", b: [1, true], "c.d": { e: "f" } })).toBe('{"a" = "x\\"y", "b" = [1, true], "c.d" = {"e" = "f"}}');
+  expect(failure("Error: Not logged in. Run `codex login`")).toBe("auth_expired");
+  expect(failure("You've hit your usage limit")).toBe("limit_reached");
+  expect(failure("stream disconnected")).toBeUndefined();
 });

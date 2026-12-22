@@ -26,8 +26,7 @@ function Row({ account: a, onLogin }: { account: Account; onLogin: () => void })
     <strong>{a.name}</strong><span className="muted">{CLI[a.cli] ?? a.cli}</span><Tag tone={tone(a.status)}>{ACCOUNT[a.status]}</Tag>
     <Problem text={action.error} />
     {a.status === "limit_reached" && <button disabled={action.busy} onClick={() => void action.run(() => api.resumeAccount(a.id))}>Limite renovado</button>}
-    {a.status === "auth_expired" && a.cli === "claude" && <button className="primary" onClick={onLogin}>Entrar</button>}
-    {a.cli === "codex" && <span className="muted">login em breve</span>}
+    {a.status === "auth_expired" && <button className="primary" onClick={onLogin}>Entrar</button>}
   </li>;
 }
 

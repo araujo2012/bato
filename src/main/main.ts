@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, shell } from "electron";
 import { checkClaudeAuth, claudeLogin, ClaudeCodeRuntime } from "../adapters/claude-code.ts";
+import { checkCodexAuth, codexLogin, CodexRuntime } from "../adapters/codex.ts";
 import { createApi, READS } from "../api.ts";
 import { BatoApp } from "../app.ts";
 import { CoreError } from "../core/errors.ts";
@@ -24,11 +25,14 @@ async function main(): Promise<void> {
   await app.whenReady();
   const dataDir = join(app.getPath("userData"), "data");
   const live = new LiveLog(join(dataDir, "sessions"));
-  const claude = new ClaudeCodeRuntime({ deny: [dataDir], onMessage: (id, m) => { live.add(id, m); changed(); } });
+  const onMessage = (id: string, m: Record<string, unknown>) => { live.add(id, m); changed(); };
+  const claude = new ClaudeCodeRuntime({ deny: [dataDir], onMessage });
+  const codex = new CodexRuntime({ deny: [dataDir], onMessage });
   claude.onEvent(changed);
-  const bato = new BatoApp({ dataDir, promptsDir: join(root, "prompts"), runtimes: { claude }, git: { worktreesDir: join(app.getPath("userData"), "worktrees"), cacheDir: join(app.getPath("userData"), "cache"), host: new GitHub() }, onError: (e) => console.error(e) });
+  codex.onEvent(changed);
+  const bato = new BatoApp({ dataDir, promptsDir: join(root, "prompts"), runtimes: { claude, codex }, git: { worktreesDir: join(app.getPath("userData"), "worktrees"), cacheDir: join(app.getPath("userData"), "cache"), host: new GitHub() }, onError: (e) => console.error(e) });
   await bato.start();
-  const api = createApi(bato, live, (a) => (a.cli === "claude" ? checkClaudeAuth(a.dir) : Promise.resolve("unknown")));
+  const api = createApi(bato, live, (a) => (a.cli === "claude" ? checkClaudeAuth(a.dir) : a.cli === "codex" ? checkCodexAuth(a.dir) : Promise.resolve("unknown")));
   const terminals = new Terminals();
 
   /** Only the page of the app may ask for anything. */
@@ -49,8 +53,9 @@ async function main(): Promise<void> {
     if (!trusted(e)) return { error: "Pedido recusado" };
     try {
       const account = getAccount(bato.core, accountId);
-      if (account.cli !== "claude") return { error: "O login do Codex chega em uma próxima fase" };
-      return { value: terminals.open(claudeLogin(account.dir), (id, data) => send("terminal:data", { id, data }), (id) => send("terminal:exit", { id })) };
+      const login = account.cli === "claude" ? claudeLogin(account.dir) : account.cli === "codex" ? codexLogin(account.dir) : undefined;
+      if (!login) return { error: "Esta conta não tem login" };
+      return { value: terminals.open(login, (id, data) => send("terminal:data", { id, data }), (id) => send("terminal:exit", { id })) };
     } catch (error) {
       return { error: String(error) };
     }
@@ -79,7 +84,7 @@ async function main(): Promise<void> {
     closing = true;
     e.preventDefault();
     terminals.closeAll();
-    void Promise.allSettled([claude.stopAll()]).then(() => bato.close()).finally(() => app.quit());
+    void Promise.allSettled([claude.stopAll(), codex.stopAll()]).then(() => bato.close()).finally(() => app.quit());
   });
 }
 void main().catch((e: unknown) => { console.error(e); app.exit(1); });
