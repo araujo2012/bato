@@ -398,6 +398,7 @@ export function checkRecoverable(c: Core, orchestratorSession: string, taskId: s
   if (agentOf(c, session).role !== "orchestrator") throw new CoreError("NOT_ALLOWED", "Only the Orchestrator takes the baton");
   const task = getTask(c, session.project_id, taskId);
   if (task.holder_kind !== "session" || !task.holder_session) throw new CoreError("NOT_RECOVERABLE", `No agent holds ${taskId}`);
+  if (task.paused) throw new CoreError("NOT_RECOVERABLE", `The user stopped ${taskId}: leave it alone`);
   const holder = getSession(c, task.holder_session);
   const stuck = RECOVERABLE.includes(holder.activity) || (holder.activity === "waiting_files" && inCycle(task));
   if (!stuck || holder.id === orchestratorSession) throw new CoreError("NOT_RECOVERABLE", `${taskId} is ${holder.activity}: leave it alone`);

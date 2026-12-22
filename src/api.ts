@@ -7,7 +7,8 @@ import { normalizePattern } from "./core/paths.ts";
 import { answerHuman } from "./core/baton.ts";
 import { CoreError } from "./core/errors.ts";
 import { addAccount, addAgent, addProject, confirmTask, createTask, emit, getAccount, getProject, getSession, getTask } from "./core/projects.ts";
-import { freeGlobalSlots, globalMax, obstacles, startTask } from "./core/scheduling.ts";
+import { halted } from "./core/controls.ts";
+import { freeGlobalSlots, globalMax, obstacles, starving, startTask } from "./core/scheduling.ts";
 import type { Account, Agent, Priority, Project, Route, Session, Task } from "./core/types.ts";
 import { type Contract, type DocType, slug } from "./docs/format.ts";
 import { confirmPlan, currentConversation, messages, newConversation, planOf, say } from "./chat.ts";
@@ -17,6 +18,9 @@ import { GLOBAL } from "./docs/store.ts";
 import type { LiveLog } from "./live.ts";
 import { parseCommand } from "./platform/commands.ts";
 import { locate } from "./platform/processes.ts";
+
+/** How long a project may wait for a slot before the user is told. */
+const WAITING_MS = 30 * 60_000;
 
 const run = promisify(execFile);
 export const ROLES = ["interlocutor", "orchestrator", "executor", "prover", "guardian", "curator"] as const;
@@ -49,6 +53,9 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
         accounts: db.all<Account>("SELECT * FROM account ORDER BY name"),
         requests: db.all<HumanRequest>("SELECT * FROM human_request WHERE answered_at IS NULL ORDER BY id"),
         slots: { free: freeGlobalSlots(core), max: globalMax(core) },
+        halted: halted(core),
+        // Projects with work that could run, but no slot for long.
+        waiting: starving(core, WAITING_MS).map((id) => getProject(core, id).name),
       };
     },
 
@@ -66,13 +73,14 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
       db.run("UPDATE project SET remote = ?, main_branch = ? WHERE id = ?", remote || null, main, id);
       return id;
     },
-    updateProject(id: string, p: { priority: Priority; maxParallel: number; validationCommands: string[]; stack: string[]; prepareCommand: string; testPatterns: string[]; sandboxCommands: boolean; guardianMode: Project["guardian_mode"] }) {
+    async updateProject(id: string, p: { priority: Priority; maxParallel: number; validationCommands: string[]; stack: string[]; prepareCommand: string; testPatterns: string[]; sandboxCommands: boolean; guardianMode: Project["guardian_mode"] }) {
       getProject(core, id);
       for (const command of [...p.validationCommands, ...(p.prepareCommand.trim() ? [p.prepareCommand] : [])]) parseCommand(command);
       const patterns = p.testPatterns.map(normalizePattern);
       db.run("UPDATE project SET priority = ?, max_parallel = ?, validation_commands = ?, stack = ?, prepare_command = ?, test_patterns = ?, sandbox_commands = ?, guardian_mode = ? WHERE id = ?",
         p.priority, p.maxParallel, JSON.stringify(p.validationCommands), JSON.stringify(p.stack.map((s) => s.toLowerCase())),
         p.prepareCommand.trim(), JSON.stringify(patterns), p.sandboxCommands ? 1 : 0, p.guardianMode, id);
+      if (p.priority === "paused") await engine.pauseProject(id);
       engine.pump();
     },
 
@@ -176,6 +184,12 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
       engine.pump();
     },
     cancelTask: (projectId: string, taskId: string) => engine.cancel(projectId, taskId),
+    pauseTask: (projectId: string, taskId: string) => engine.pauseTask(projectId, taskId),
+    /** The user works on the task directly, in its folder, and gives the baton back later. */
+    takeTask: (projectId: string, taskId: string) => engine.pauseTask(projectId, taskId, true),
+    resumeTask: (projectId: string, taskId: string, note?: string) => engine.resumeTask(projectId, taskId, note),
+    stopAll: () => engine.stopAll(),
+    resumeAll: () => engine.resumeAll(),
     task(projectId: string, taskId: string) {
       const task = getTask(core, projectId, taskId);
       return {

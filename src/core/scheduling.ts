@@ -1,5 +1,6 @@
 import { record } from "./baton.ts";
 import { claimConflicts, guardianBusyWith, insertClaims } from "./claims.ts";
+import { halted } from "./controls.ts";
 import { CoreError } from "./errors.ts";
 import { emit, getAccount, getAgent, getProject, getSession, getTask, GLOBAL_MAX_DEFAULT } from "./projects.ts";
 import { agentOf, createSession, enqueue, markStarting } from "./sessions.ts";
@@ -65,6 +66,7 @@ export function startTask(c: Core, by: string | { userIn: string }, t: {
 }): string {
   return c.db.tx(() => {
     const caller = typeof by === "string" ? getSession(c, by) : undefined;
+    if (halted(c)) throw new CoreError("WRONG_STATE", "Os agentes estão parados. Retome antes de iniciar uma task");
     if (caller && agentOf(c, caller).role !== "orchestrator") throw new CoreError("NOT_ALLOWED", "Only the Orchestrator starts tasks");
     const task = getTask(c, caller?.project_id ?? (by as { userIn: string }).userIn, t.taskId);
     if (t.route === "direct" && !t.coveredBy) throw new CoreError("INVALID", "The direct route needs existing tests or a text-only change");
@@ -93,10 +95,11 @@ export function startTask(c: Core, by: string | { userIn: string }, t: {
 }
 
 function canStart(c: Core, s: Session): boolean {
+  if (halted(c)) return false;
   const agent = agentOf(c, s);
   if (slotObstacles(c, getProject(c, s.project_id), agent).length) return false;
   if (!s.task_id) return true;
-  if (c.db.get("SELECT 1 FROM task WHERE id = ? AND gate IS NOT NULL", s.task_id)) return false;
+  if (c.db.get("SELECT 1 FROM task WHERE id = ? AND (gate IS NOT NULL OR paused <> 0)", s.task_id)) return false;
   // The previous owner must have ended its turn, even an Orchestrator, whose session belongs to no task.
   const busy = c.db.get(
     `SELECT 1 FROM session WHERE turn_active = 1 AND id <> ?1 AND (task_id = ?2

@@ -1,3 +1,4 @@
+import { activeTurns, PAUSED, pauseTask, projectTurns, resumeTask, setHalted, TAKEN } from "./controls.ts";
 import { cancelTask, checkRecoverable, type Delivery, takeBaton } from "./baton.ts";
 import { inWaitCycle, reportCycles } from "./claims.ts";
 import { CoreError } from "./errors.ts";
@@ -79,16 +80,52 @@ export class Engine {
   async takeBaton(orchestratorSession: string, taskId: string): Promise<Delivery> {
     const inCycle = (t: Parameters<typeof inWaitCycle>[1]) => inWaitCycle(this.#core, t);
     const { holder } = checkRecoverable(this.#core, orchestratorSession, taskId, inCycle);
-    if (holder.turn_active) {
-      this.#core.db.run("UPDATE session SET interrupting = 1 WHERE id = ?", holder.id);
-      const ended = this.#turnEnd(holder);
-      await this.#runtimeOf(holder).interrupt(holder.id).catch(this.#report);
-      if (!(await ended)) await this.#kill(holder);
-    }
+    if (holder.turn_active) await this.#endTurns([holder]);
     // Checked again inside the transaction: the agent may have delivered the baton in the meantime.
     const result = takeBaton(this.#core, orchestratorSession, taskId, inCycle);
     this.pump();
     return result;
+  }
+
+  /**
+   * Asks each turn to end, keeping its session, and ends the process of any that does not in time.
+   * With `then`, an agent left holding a baton gets it as its next message, which waits until it may start again.
+   */
+  async #endTurns(sessions: Session[], then?: string): Promise<void> {
+    await Promise.all(sessions.map(async (s) => {
+      this.#core.db.run("UPDATE session SET interrupting = 1 WHERE id = ? AND turn_active = 1", s.id);
+      const ended = this.#turnEnd(s);
+      await this.#runtimeOf(s).interrupt(s.id).catch(this.#report);
+      if (!(await ended)) await this.#kill(s);
+      if (then && getSession(this.#core, s.id).activity === "idle") enqueue(this.#core, s.id, then);
+    }));
+  }
+
+  /** The user stops a task, or takes it to work on it. Its agents stop; the one with the baton continues when it is resumed. */
+  async pauseTask(projectId: string, taskId: string, take = false): Promise<void> {
+    await this.#endTurns(pauseTask(this.#core, projectId, taskId, take ? TAKEN : PAUSED));
+    this.pump();
+  }
+
+  resumeTask(projectId: string, taskId: string, note?: string): void {
+    resumeTask(this.#core, projectId, taskId, note);
+    this.pump();
+  }
+
+  /** A paused project gets no new task, and the turns of its tasks end. */
+  async pauseProject(projectId: string): Promise<void> {
+    await this.#endTurns(projectTurns(this.#core, projectId), "The user had paused this project and resumed it now. Continue where you stopped.");
+  }
+
+  /** Stops every agent. Nothing starts again until `resumeAll`. */
+  async stopAll(): Promise<void> {
+    setHalted(this.#core, true);
+    await this.#endTurns(activeTurns(this.#core, "1 = 1"), "The user had stopped all agents and resumed them now. Continue where you stopped.");
+  }
+
+  resumeAll(): void {
+    setHalted(this.#core, false);
+    this.pump();
   }
 
   async cancel(projectId: string, taskId: string): Promise<void> {

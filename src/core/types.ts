@@ -38,6 +38,8 @@ export interface Task {
   id: string; seq: number; project_id: string; parent_id: string | null; title: string; priority: number;
   state: TaskState; state_before_block: TaskState | null; route: Route | null; phase: Phase | null; areas: string;
   worktree: string | null; merged_commit: string | null; holder_kind: "session" | "human" | null;
+  /** 1 paused by the user, 2 taken by the user to work on it directly. */
+  paused: 0 | 1 | 2;
   holder_session: string | null; taken_from: string | null; handoffs: number; recoveries: number; created_at: number;
   branch: string | null; pr: string | null; gate: Gate | null; gate_from: string | null; gate_phase: Phase | null;
   git_dir: string | null; base_commit: string | null; last_commit: string | null; restarts: number;
