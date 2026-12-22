@@ -6,12 +6,12 @@ import type { BatoApp } from "./app.ts";
 import { normalizePattern } from "./core/paths.ts";
 import { answerHuman } from "./core/baton.ts";
 import { CoreError } from "./core/errors.ts";
-import { addAccount, addAgent, addProject, confirmTask, createTask, getAccount, getProject, getSession, getTask } from "./core/projects.ts";
+import { addAccount, addAgent, addProject, confirmTask, createTask, emit, getAccount, getProject, getSession, getTask } from "./core/projects.ts";
 import { freeGlobalSlots, globalMax, obstacles, startTask } from "./core/scheduling.ts";
 import type { Account, Agent, Priority, Project, Route, Session, Task } from "./core/types.ts";
 import { type Contract, type DocType, slug } from "./docs/format.ts";
 import { mainState } from "./docs/main-state.ts";
-import { type Decision, pendingProposals, resolveProposal } from "./docs/proposals.ts";
+import { type Decision, resolveProposal, userProposals } from "./docs/proposals.ts";
 import { GLOBAL } from "./docs/store.ts";
 import type { LiveLog } from "./live.ts";
 import { parseCommand } from "./platform/commands.ts";
@@ -120,6 +120,14 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
 
     /** What the app and the Guardian know about the main, as the agents read it. */
     mainState: (projectId: string) => mainState(core, getProject(core, projectId).id),
+    /** The Orchestrator looks at the project now, instead of at the next event. */
+    wakeOrchestrator(projectId: string) {
+      emit(core, getProject(core, projectId).id, "user_request");
+      db.run("UPDATE orchestrator_event SET at = 0 WHERE project_id = ? AND handled_at IS NULL", projectId); // no need to wait for more
+      engine.pump();
+    },
+    decisions: (projectId: string) => db.all<{ id: number; task_id: string | null; decision: string; reason: string; at: number }>(
+      "SELECT * FROM orchestrator_decision WHERE project_id = ? ORDER BY id DESC LIMIT 20", projectId),
     async checkMain(projectId: string) {
       await app.pipeline?.fetchMain(getProject(core, projectId));
     },
@@ -183,13 +191,13 @@ export function createApi(app: BatoApp, live: LiveLog, checkAuth: (a: Account) =
     updateDoc: (projectId: string, id: string, d: { summary: string; body: string; scope: string[] }) => store.update(projectId, id, { ...d, status: "active" }, "user", "Editado pelo usuário"),
     removeDoc: (projectId: string, id: string) => store.remove(projectId, id, "user", "Removido pelo usuário"),
     undoDoc: (projectId: string, id: string) => store.undo(projectId, id, "user"),
-    proposals: (projectId: string) => (projectId === GLOBAL ? [] : pendingProposals(core, projectId)),
+    proposals: (projectId: string) => (projectId === GLOBAL ? [] : userProposals(core, projectId)),
     resolveProposal: (projectId: string, id: number, d: Decision, reason: string) => resolveProposal(core, store, projectId, id, d, reason, "user"),
   };
 }
 
 /** These only read, so the window does not need a refresh after them. */
-export const READS: ReadonlySet<string> = new Set<keyof Api>(["overview", "agents", "mainState", "tasks", "task", "diff", "live", "docs", "doc", "proposals"]);
+export const READS: ReadonlySet<string> = new Set<keyof Api>(["overview", "agents", "mainState", "decisions", "tasks", "task", "diff", "live", "docs", "doc", "proposals"]);
 
 export type Api = ReturnType<typeof createApi>;
 export type Remote = { [K in keyof Api]: (...args: Parameters<Api[K]>) => Promise<Awaited<ReturnType<Api[K]>>> };

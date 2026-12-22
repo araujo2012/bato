@@ -74,7 +74,7 @@ test("each role sees only its tools, and refusals come back as answers", async (
   expect(await orch.tools()).toEqual(expect.arrayContaining(["start_task", "take_baton", "get_graph"]));
   expect(JSON.parse((await executor.call("get_task")).text)).toMatchObject({ id, contract: expect.stringContaining("Objetivo") });
   expect(await executor.call("return_baton", { task_id: id, ...baton })).toMatchObject({ error: true, text: expect.stringMatching(/^NOT_CALLED/) });
-  expect((await orch.call("take_baton", { task_id: id })).text).toMatch(/^NOT_RECOVERABLE/);
+  expect((await orch.call("take_baton", { task_id: id, reason: "quiet" })).text).toMatch(/^NOT_RECOVERABLE/);
 });
 
 test("an agent calls another through the tools and continues in the same session", async () => {

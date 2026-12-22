@@ -7,7 +7,7 @@ import { type DocStore, GLOBAL } from "./store.ts";
 
 export interface Proposal {
   id: number; project_id: string; task_id: string | null; agent_id: string; type: DocType; summary: string; content: string;
-  evidence: string; scope: string; from_user: number; decision: string | null; reason: string | null; at: number;
+  evidence: string; scope: string; from_user: number; decision: string | null; reason: string | null; at: number; tries: number; told: number;
 }
 
 const PROPOSABLE: readonly DocType[] = ["project", "rule", "decision", "module", "lesson", "playbook"];
@@ -31,6 +31,10 @@ export function pendingProposals(c: Core, projectId: string, areas?: string[]): 
     });
 }
 
+/** What the user may decide: everything pending, and what the Curator wants to make global. */
+export const userProposals = (c: Core, projectId: string): Proposal[] =>
+  c.db.all<Proposal>("SELECT * FROM doc_proposal WHERE project_id = ? AND (decision IS NULL OR decision = 'promote_pending') ORDER BY id", projectId);
+
 export type Decision =
   | { decision: "create"; summary?: string; body?: string; role?: string }
   | { decision: "merge" | "replace"; docId: string; body: string; summary?: string }
@@ -42,14 +46,14 @@ export function resolveProposal(c: Core, store: DocStore, projectId: string, pro
   return c.db.tx(() => {
     const p = c.db.get<Proposal>("SELECT * FROM doc_proposal WHERE id = ? AND project_id = ?", proposalId, projectId);
     if (!p) throw new CoreError("NOT_FOUND", `Proposal ${proposalId} not found`);
-    if (p.decision) throw new CoreError("WRONG_STATE", "This proposal was already decided");
+    if (p.decision && !(p.decision === "promote_pending" && author === "user")) throw new CoreError("WRONG_STATE", "This proposal was already decided");
     if (!reason.trim()) throw new CoreError("INVALID", "Say why");
     if (d.decision === "promote" && author !== "user") throw new CoreError("NOT_ALLOWED", "Only the user changes the global layer");
     if (d.decision === "reject" && p.from_user && author !== "user") throw new CoreError("NOT_ALLOWED", "A decision of the user cannot be refused");
     c.db.run("UPDATE doc_proposal SET decision = ?, reason = ?, decided_at = ? WHERE id = ?", d.decision, reason, c.now(), p.id);
     const role = "role" in d ? d.role : undefined;
     const scope = JSON.parse(p.scope) as string[];
-    const source = p.task_id ?? "user";
+    const source = p.from_user ? "user" : p.task_id ?? p.agent_id;
     switch (d.decision) {
       case "reject": return undefined;
       case "create": return store.create(projectId, { type: p.type, summary: d.summary ?? p.summary, body: d.body ?? p.content, scope, source, ...(role ? { role } : {}) }, author, reason);

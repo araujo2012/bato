@@ -48,7 +48,7 @@ export interface Session {
   activity: Activity; turn_active: number; launched: number; turn_no: number; delivered: number;
   delivered_at: number | null; interrupting: number; after_turn: Activity | null; nudged: number;
   pending_input: string | null; queued_at: number | null; last_signal_at: number | null; command_since: number | null;
-  rejections: number; instructed_for: string | null;
+  rejections: number; instructed_for: string | null; cwd: string | null;
 }
 export interface Frame {
   id: number; task_id: string; kind: "call" | "recovery"; caller_session: string; callee_session: string;

@@ -32,6 +32,8 @@ function instructions(c: Core, r: Reader, dir: string, whole = true): string {
     nome_agente: agent.name, funcao: agent.role, projeto: project.name, max_paralelo: String(project.max_parallel),
     comandos_validacao: (JSON.parse(project.validation_commands) as string[]).join(" ; ") || "nenhuma configurada",
     modo: project.guardian_mode, commit: task?.last_commit ?? "atual",
+    // What changes with each call comes in the message, after the instructions.
+    evento: "veja Agora, no fim", resumo_grafo: "", propostas: "veja Agora, no fim", documentos_suspeitos: "",
   };
   // Only the templates are filled in. Text written by agents is added later, so it can never act as a template.
   return `${base}\n${own}`.replace(/\{\{(\w+)\}\}/g, (all, key: string) => values[key] ?? all);

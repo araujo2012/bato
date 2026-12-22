@@ -307,4 +307,18 @@ CREATE TABLE main_state (
   notes_at INTEGER
 ) STRICT;
 `,
+  `
+-- Who answered each event, and what the Curator was already shown.
+ALTER TABLE orchestrator_event ADD COLUMN session_id TEXT;
+ALTER TABLE doc_proposal ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE doc_proposal ADD COLUMN told INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE session ADD COLUMN cwd TEXT;
+CREATE TABLE doc_review (
+  project_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id, doc_id, revision)
+) STRICT;
+`,
 ];

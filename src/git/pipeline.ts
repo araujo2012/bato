@@ -282,6 +282,15 @@ export class Pipeline {
     }
   }
 
+  /** A folder with the code of the main, for whoever only reads it, such as the Curator. */
+  async mainCheckout(project: Project): Promise<string> {
+    const main = await this.fetchMain(project);
+    const dir = join(this.#o.worktreesDir, project.id, "_main");
+    if (!existsSync(dir)) await git(project.path, ["worktree", "add", "--quiet", "--detach", dir, main]);
+    else await git(dir, ["checkout", "--quiet", "--force", "--detach", main]);
+    return dir;
+  }
+
   /** From memory, from the file of a previous run, or built again. */
   async codeMap(project: Project): Promise<CodeMap | undefined> {
     const commit = mainCommit(this.#o.core, project.id);

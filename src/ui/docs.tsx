@@ -33,6 +33,7 @@ function ProposalCard({ proposal: p }: { proposal: Proposal }) {
   const decide = (d: Parameters<typeof api.resolveProposal>[2], reason: string) => void action.run(() => api.resolveProposal(p.project_id, p.id, d, reason));
   return <article className="card">
     <p className="muted">{DOC[p.type]}{p.task_id ? `, da ${p.task_id}` : ""}, {time(p.at)}</p>
+    {p.decision === "promote_pending" && <p><b>O Curador sugere valer para todos os projetos:</b> {p.reason}</p>}
     <Field label="Resumo"><input value={v.summary} onChange={(e) => set({ ...v, summary: e.target.value })} /></Field>
     <Field label="Texto"><textarea rows={4} value={v.body} onChange={(e) => set({ ...v, body: e.target.value })} /></Field>
     <p><b>Evidência:</b> {p.evidence}</p>

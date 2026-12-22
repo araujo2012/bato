@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { Coordinator } from "./coordinator.ts";
 import { Engine, type EngineOptions } from "./core/engine.ts";
 import { recoverAfterRestart } from "./core/monitor.ts";
 import type { AgentRuntime } from "./core/ports.ts";
@@ -21,6 +22,8 @@ export interface AppOptions extends Omit<EngineOptions, "prepare" | "afterPump">
   /** Without it, tasks run in the folder of the project, with no branches or validations. */
   git?: { worktreesDir: string; cacheDir: string; host: Host; run?: CommandRunner };
   contextBudget?: number;
+  /** Events closer than this wake the Orchestrator only once. */
+  groupMs?: number;
 }
 
 /** Everything Bato does, without a window. The interface and the tests use this same class. */
@@ -30,6 +33,7 @@ export class BatoApp {
   readonly engine: Engine;
   readonly mcp: BatoMcp;
   readonly pipeline: Pipeline | undefined;
+  readonly coordinator: Coordinator;
   readonly dataDir: string;
   readonly #options: AppOptions;
   #timer: NodeJS.Timeout | undefined;
@@ -40,11 +44,12 @@ export class BatoApp {
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     this.core = { db: new Db(join(this.dataDir, "bato.db")), now: options.now ?? Date.now, gates: options.git !== undefined };
     this.store = new DocStore(this.core, this.dataDir);
-    this.engine = new Engine(this.core, options.runtimes, { ...options, prepare: (s, m) => this.#prepare(s, m), afterPump: () => this.pipeline?.run() });
+    this.engine = new Engine(this.core, options.runtimes, { ...options, prepare: (s, m) => this.#prepare(s, m), afterPump: () => { this.pipeline?.run(); this.coordinator.run(); } });
     this.pipeline = options.git && new Pipeline({
       core: this.core, store: this.store, run: runCommand, ...options.git, deny: [this.dataDir],
       onChange: () => this.engine.pump(), ...(options.onError ? { onError: options.onError } : {}),
     });
+    this.coordinator = new Coordinator({ core: this.core, store: this.store, engine: this.engine, pipeline: this.pipeline, groupMs: options.groupMs ?? 3000, ...(options.onError ? { onError: options.onError } : {}) });
     this.mcp = new BatoMcp({ core: this.core, engine: this.engine, store: this.store, pipeline: this.pipeline }, options.onError);
   }
 

@@ -64,9 +64,10 @@ export class Engine {
   }
 
   /** Opens a session outside of any task, for the Orchestrator, the Curator or the Interlocutor. */
-  openSession(projectId: string, agentId: string, prompt: string): string {
+  openSession(projectId: string, agentId: string, prompt: string, cwd?: string): string {
     const id = this.#core.db.tx(() => {
       const sessionId = createSession(this.#core, projectId, null, agentId);
+      if (cwd) this.#core.db.run("UPDATE session SET cwd = ? WHERE id = ?", cwd, sessionId);
       enqueue(this.#core, sessionId, prompt);
       return sessionId;
     });
@@ -122,7 +123,7 @@ export class Engine {
       const worktree = s.task_id ? c.db.get<{ worktree: string | null }>("SELECT worktree FROM task WHERE id = ?", s.task_id)?.worktree : null;
       this.#runtimeOf(s).runTurn({
         sessionId, turn: s.turn_no, cliSessionId: s.cli_session_id, agent, account: getAccount(c, agent.account_id),
-        cwd: worktree ?? getProject(c, s.project_id).path, ...extra,
+        cwd: worktree ?? s.cwd ?? getProject(c, s.project_id).path, ...extra,
       }).catch(failed);
     } catch (error) {
       failed(error);

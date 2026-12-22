@@ -102,7 +102,7 @@ test("reads leave the data as it was", async () => {
   const { project, task } = await ready();
   const changes = () => app.core.db.get<{ n: number }>("SELECT total_changes() AS n")!.n;
   const before = changes();
-  const args: Record<string, unknown[]> = { mainState: [project], tasks: [project], task: [project, task], docs: [project], proposals: [project] };
+  const args: Record<string, unknown[]> = { mainState: [project], decisions: [project], tasks: [project], task: [project, task], docs: [project], proposals: [project] };
   for (const name of READS) if (!["live", "doc", "diff"].includes(name)) (api[name as "tasks"] as (...a: unknown[]) => unknown)(...(args[name] ?? []));
   expect(changes()).toBe(before);
 });
